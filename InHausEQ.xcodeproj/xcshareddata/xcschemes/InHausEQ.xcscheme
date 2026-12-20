@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Scheme
-   LastUpgradeVersion = "2600"
+   LastUpgradeVersion = "2730"
    version = "1.7">
    <BuildAction
       parallelizeBuildables = "YES"
@@ -41,13 +41,13 @@
       allowLocationSimulation = "YES">
       <BuildableProductRunnable
          runnableDebuggingMode = "0">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "346E324030918BAD0008A3E7"
-               BuildableName = "InHaus EQ.app"
-               BlueprintName = "InHausEQ"
-               ReferencedContainer = "container:InHausEQ.xcodeproj">
-            </BuildableReference>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "346E324030918BAD0008A3E7"
+            BuildableName = "InHaus EQ.app"
+            BlueprintName = "InHausEQ"
+            ReferencedContainer = "container:InHausEQ.xcodeproj">
+         </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
    <ProfileAction
@@ -58,13 +58,13 @@
       debugDocumentVersioning = "YES">
       <BuildableProductRunnable
          runnableDebuggingMode = "0">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "346E324030918BAD0008A3E7"
-               BuildableName = "InHaus EQ.app"
-               BlueprintName = "InHausEQ"
-               ReferencedContainer = "container:InHausEQ.xcodeproj">
-            </BuildableReference>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "346E324030918BAD0008A3E7"
+            BuildableName = "InHaus EQ.app"
+            BlueprintName = "InHausEQ"
+            ReferencedContainer = "container:InHausEQ.xcodeproj">
+         </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>
    <AnalyzeAction

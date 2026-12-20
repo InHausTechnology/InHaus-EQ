@@ -2,8 +2,7 @@
 //  ResponseCurveView.swift
 //  InHausEQ
 //
-//  Draws what the EQ is doing (the curve, from the same filter math as the audio engine)
-//  and, when given an analyzer, the live spectrum of what's playing behind it.
+//  Draws what the EQ is doing (the curve, from the same filter math as the audio engine) and, when given an analyzer, the live spectrum of what's playing behind it.
 //
 
 import SwiftUI
@@ -75,11 +74,17 @@ struct ResponseCurveView: View {
         }
         func line(_ levels: [Float]) -> Path {
             var path = Path()
+            var previous = CGPoint.zero
             for i in 0..<count {
                 let point = CGPoint(x: Self.x(SpectrumAnalyzer.frequency(atIndex: i), width: w),
                                     y: y(levels[i], index: i))
-                if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                if i == 0 { path.move(to: point) } else {
+                    path.addQuadCurve(to: CGPoint(x: (previous.x + point.x) / 2,
+                                                  y: (previous.y + point.y) / 2), control: previous)
+                }
+                previous = point
             }
+            path.addLine(to: previous)
             return path
         }
 

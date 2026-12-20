@@ -18,7 +18,7 @@ struct InHausEQApp: App {
 
     init() {
         #if DEBUG
-        _ = eq_selftest()           // console: "eq_selftest: 6/6 passed"
+        _ = eq_selftest()           // console: "eq_selftest: 7/7 passed"
         AutoEQParser.selfTest()     // console: "AutoEQParser self-test: PASS"
         #endif
         let audio = AudioController()

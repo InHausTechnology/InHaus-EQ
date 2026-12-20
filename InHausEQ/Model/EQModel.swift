@@ -2,9 +2,7 @@
 //  EQModel.swift
 //  InHausEQ
 //
-//  What the user has set: 10 graphic-EQ bands, preamp, master volume, bypass, and an
-//  optional headphone profile. Every change goes straight to the AudioController and is
-//  saved for the current output device, so each device keeps its own settings.
+//  What the user has set: 10 graphic-EQ bands, preamp, master volume, bypass, and an optional headphone profile. Every change goes straight to the AudioController and is saved for the current output device, so each device keeps its own settings.
 //
 
 import Foundation
@@ -40,8 +38,10 @@ final class EQModel {
     var bypass = false { didSet { audio.setBypass(bypass) } }
     /// Picking (or clearing) a headphone profile starts fresh: your slider and preamp
     /// changes are cleared, so the sliders show exactly that profile.
+    private(set) var profileRevision = 0
     var headphone: HeadphoneProfile? = nil {
         didSet {
+            profileRevision &+= 1
             guard !applying else { return }
             apply { model in
                 model.gains = Array(repeating: 0, count: Self.frequencies.count)
@@ -124,10 +124,10 @@ final class EQModel {
     var correctionPreampDB: Float { headphone?.preampDB ?? 0 }
 
     /// Your adjustment for a slider showing `shown` when the correction there is `base`.
-    /// Landing within a quarter dB of the correction counts as "no adjustment".
+    /// Ignore only floating-point noise at the correction.
     static func adjustment(showing shown: Float, base: Float) -> Float {
         let difference = shown - base
-        guard difference.isFinite, abs(difference) >= 0.25 else { return 0 }
+        guard difference.isFinite, abs(difference) >= 0.00001 else { return 0 }
         return min(max(difference, adjustRange.lowerBound), adjustRange.upperBound)
     }
 
@@ -141,12 +141,13 @@ final class EQModel {
         return min(max(20 * log10(masterPercent / 100), -60), 12)
     }
 
-    /// Flattens the 10 bands and preamp. Leaves master volume and the headphone profile alone.
+    /// Reset audio controls without deleting the library or other output profiles.
     func reset() {
-        apply { model in
-            model.gains = Array(repeating: 0, count: Self.frequencies.count)
-            model.preampDB = 0
-        }
+        audio.matchMusic = false
+        apply(.flat)
+        bypass = false
+        audio.appVolume.resetVolumes()
+        store.flush()
     }
 
     // MARK: - Per-device profiles

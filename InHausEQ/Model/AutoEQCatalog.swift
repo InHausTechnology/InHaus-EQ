@@ -55,14 +55,41 @@ final class AutoEQCatalog {
     private static let preferredSources = ["oratory1990", "crinacle", "Rtings", "Innerfidelity", "Headphone.com Legacy"]
     private static let refreshAge: TimeInterval = 7 * 24 * 3600
 
+    private let importsURL: URL
+    private var imports: [HeadphoneProfile] = []
     private let cacheURL: URL
     private let log = Logger(subsystem: "com.inhausrepair.eq", category: "AutoEQCatalog")
 
-    init() {
+    init(directory: URL? = nil) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        cacheURL = base.appendingPathComponent("InHausEQ", isDirectory: true)
-            .appendingPathComponent("autoeq-index.md")
+        let folder = directory ?? base.appendingPathComponent("InHausEQ", isDirectory: true)
+        cacheURL = folder.appendingPathComponent("autoeq-index.md")
+        importsURL = folder.appendingPathComponent("imported-headphones.json")
+        if let saved = try? readImports() { imports = saved }
+    }
+
+    private func readImports() throws -> [HeadphoneProfile] {
+        guard FileManager.default.fileExists(atPath: importsURL.path) else { return [] }
+        return try JSONDecoder().decode([HeadphoneProfile].self, from: Data(contentsOf: importsURL))
+    }
+
+    /// Keep distinct files with the same name, but avoid duplicate imports.
+    func saveImport(_ profile: HeadphoneProfile) throws -> HeadphoneProfile {
+        var saved = try readImports()
+        var candidate = profile
+        var suffix = 2
+        while let existing = saved.first(where: { $0.name == candidate.name }) {
+            if existing == candidate { return existing }
+            candidate.name = "\(profile.name) (\(suffix))"
+            suffix += 1
+        }
+        saved.append(candidate)
+        try FileManager.default.createDirectory(at: importsURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try JSONEncoder().encode(saved).write(to: importsURL, options: .atomic)
+        imports = saved
+        return candidate
     }
 
     /// Uses the cached list if there is one (refreshing it if it's over a week old),
@@ -114,19 +141,28 @@ final class AutoEQCatalog {
         let words = query.lowercased().split(whereSeparator: { $0 == " " }).map(String.init)
         guard !words.isEmpty else { return [] }
         let squashed = Self.compact(query)
-        let hits = entries.filter { entry in
+        func matches(_ entry: AutoEQEntry) -> Bool {
             words.allSatisfy { entry.searchKey.contains($0) }
                 || (squashed.count >= 3 && entry.compactKey.contains(squashed))
         }
-        let sorted = hits.sorted { a, b in
+        let local = imports.reversed().map {
+            AutoEQEntry(name: $0.name, source: "Imported", rig: nil, path: "local:" + $0.name)
+        }.filter { matches($0) || "imported".hasPrefix(query.lowercased()) }
+        let sorted = entries.filter { matches($0) }.sorted { a, b in
             if a.searchKey != b.searchKey { return a.searchKey < b.searchKey }
             return Self.rank(a.source) < Self.rank(b.source)
         }
-        return Array(sorted.prefix(limit))
+        return Array((local + sorted).prefix(limit))
     }
 
     /// Downloads one model's ParametricEQ.txt and parses it.
     func fetchProfile(_ entry: AutoEQEntry) async throws -> HeadphoneProfile {
+        if entry.path.hasPrefix("local:") {
+            guard let profile = imports.first(where: { $0.name == entry.name }) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            return profile
+        }
         guard let url = entry.profileURL else { throw URLError(.badURL) }
         let (data, response) = try await URLSession.shared.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200,

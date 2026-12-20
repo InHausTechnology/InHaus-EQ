@@ -69,18 +69,12 @@ struct MenuBarView: View {
                 }
             }
 
-            HStack {
-                Text("Sample rate")
-                Spacer()
-                SampleRateMenu(audio: audio)
-                    .controlSize(.small)
-            }
-            .font(.callout)
-
             Divider()
 
             AppVolumeList(manager: audio.appVolume)
 
+            Divider()
+            SampleRateControls(audio: audio)
             Divider()
 
             HeadphonePicker(model: model, catalog: catalog)

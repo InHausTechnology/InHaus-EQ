@@ -2,7 +2,7 @@
 //  AppVolumeList.swift
 //  InHausEQ
 //
-//  Per-app volume sliders for the menu bar panel.
+//  Per-app volume sliders shared by the window and panel.
 //
 
 import SwiftUI
@@ -12,18 +12,27 @@ import Foundation
 struct AppVolumeList: View {
     let manager: AppVolumeManager
 
+    var includePaused = false
+
     var body: some View {
+        let sources = includePaused ? manager.apps : manager.apps.filter(\.isPlaying)
         VStack(alignment: .leading, spacing: 6) {
             Text("Apps")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            if manager.apps.isEmpty {
+            if sources.isEmpty {
                 Text("Apps playing audio show up here.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(manager.apps) { app in
-                    AppVolumeRow(app: app, manager: manager)
+                let rows = ForEach(sources) { app in
+                    AppVolumeRow(app: app, manager: manager, compact: !includePaused)
+                }
+                if !includePaused && sources.count > 4 {
+                    ScrollView { VStack(spacing: 6) { rows } }
+                        .frame(height: 110)
+                } else {
+                    rows
                 }
             }
         }
@@ -32,9 +41,13 @@ struct AppVolumeList: View {
 
 private struct AppVolumeRow: View {
     let app: AppVolumeManager.AudioApp
+
     let manager: AppVolumeManager
 
+    let compact: Bool
+
     var body: some View {
+        let muted = manager.muted.contains(app.id)
         let percent = manager.percent(for: app.id)
         HStack(spacing: 8) {
             Group {
@@ -45,22 +58,39 @@ private struct AppVolumeRow: View {
                 }
             }
             .frame(width: 18, height: 18)
-            .opacity(app.isPlaying ? 1 : 0.45)
-            .help(app.isPlaying ? "Playing" : "Paused")
+            .grayscale(muted ? 1 : 0)
+            .opacity(app.isPlaying && !muted ? 1 : 0.45)
+            .help(muted ? "Muted" : app.isPlaying ? "Playing" : "Paused")
 
             Text(app.name)
+                .foregroundStyle(muted ? Color.secondary : Color.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(width: 84, alignment: .leading)
+                .frame(width: compact ? 74 : 150, alignment: .leading)
+
+            Toggle("Mute", isOn: Binding(
+                get: { manager.muted.contains(app.id) },
+                set: { requested in
+                    if requested != manager.muted.contains(app.id) { manager.toggleMute(app.id) }
+                }
+            ))
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
+            .help((muted ? "Unmute " : "Mute ") + app.name)
+            .accessibilityLabel("Mute " + app.name)
 
             Slider(value: binding, in: 0...200)
+                .disabled(muted)
                 .controlSize(.small)
 
             Button("\(Int(percent.rounded()))%") { manager.setPercent(100, for: app.id) }
                 .buttonStyle(.plain)
                 .monospacedDigit()
                 .font(.caption)
-                .foregroundStyle(percent == 100 ? Color.secondary : (percent > 100 ? Color.orange : Color.primary))
+                .disabled(muted)
+                .foregroundStyle(muted || percent == 100 ? Color.secondary : (percent > 100 ? Color.orange : Color.primary))
                 .frame(width: 40, alignment: .trailing)
                 .help("Click to reset to 100%")
         }

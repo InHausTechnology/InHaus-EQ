@@ -39,7 +39,7 @@ void      eq_destroy(EQEngine *e);
 int    eq_set_bands(EQEngine *e, const EQBand *bands, int count, float preampDB);
 /* Call only while audio is stopped. Recomputes filters and clears their state. */
 void   eq_set_sample_rate(EQEngine *e, double sampleRate);
-/* Master gain in dB, clamped -60...+12. Smoothed over ~30 ms on the audio thread. */
+/* Master gain in dB, clamped -60...+12. Negative infinity requests silence. Smoothed over ~30 ms on the audio thread. */
 void   eq_set_master_gain_db(EQEngine *e, float db);
 /* Linear input gain (tap headroom fix), clamped 1...8. */
 void   eq_set_input_gain(EQEngine *e, float linear);

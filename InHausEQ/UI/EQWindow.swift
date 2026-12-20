@@ -16,25 +16,31 @@ struct EQWindowView: View {
     let catalog: AutoEQCatalog
     let analyzer: SpectrumAnalyzer
     @State private var importing = false
-    @State private var searching = false
+    @State private var confirmingReset = false
     @State private var importError: String?
 
     var body: some View {
         let chain = model.chain()
-        VStack(alignment: .leading, spacing: 16) {
-            header
-            if audio.needsPermission {
-                PermissionBanner()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                if audio.needsPermission {
+                    PermissionBanner()
+                }
+                ResponseCurveView(bands: chain.bands, preampDB: chain.preampDB,
+                                  sampleRate: audio.sampleRate, height: 200,
+                                  analyzer: analyzer)
+                faders
+                Divider()
+                preampRow
+                Divider()
+                AppVolumeList(manager: audio.appVolume, includePaused: true)
+                Divider()
+                SampleRateControls(audio: audio)
+                headphoneRow
             }
-            ResponseCurveView(bands: chain.bands, preampDB: chain.preampDB,
-                              sampleRate: audio.sampleRate, height: 200,
-                              analyzer: analyzer)
-            faders
-            Divider()
-            preampRow
-            headphoneRow
+            .padding(20)
         }
-        .padding(20)
         .frame(minWidth: 680, minHeight: 540, alignment: .top)
     }
 
@@ -52,17 +58,19 @@ struct EQWindowView: View {
                     .lineLimit(2)
             }
             Spacer()
-            HStack(spacing: 6) {
-                Text("Sample rate")
-                    .foregroundStyle(.secondary)
-                SampleRateMenu(audio: audio)
-            }
             Toggle("EQ on", isOn: Binding(get: { !model.bypass }, set: { model.bypass = !$0 }))
                 .toggleStyle(.switch)
-            Button("Reset") { model.reset() }
-                .help(model.headphone == nil
-                      ? "Set every band and the preamp back to 0 dB"
-                      : "Undo your changes: the sliders go back to the headphone correction")
+            Button("Reset") { confirmingReset = true }
+                .help("Restore audio defaults")
+                .alert("Reset audio settings?", isPresented: $confirmingReset) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Reset", role: .destructive) {
+                        model.reset()
+                        importError = nil
+                    }
+                } message: {
+                    Text("Restore to original settings. Saved imports and other output profiles stay intact.")
+                }
         }
     }
 
@@ -82,11 +90,13 @@ struct EQWindowView: View {
                 ForEach(EQModel.frequencies.indices, id: \.self) { i in
                     let shown = correction[i] + model.gains[i]
                     VStack(spacing: 6) {
-                        Text(Self.format(shown))
+                        BandReadout(value: sliderBinding(i, base: correction[i]), label: EQModel.labels[i])
+                            .id("\(model.deviceName)-\(correction[i])")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(abs(shown) < 0.05 ? Color.secondary : Color.primary)
                         VerticalFader(value: sliderBinding(i, base: correction[i]), range: EQModel.gainRange,
                                       label: "\(EQModel.labels[i]) hertz")
+                            .id(model.profileRevision)
                         Text(EQModel.labels[i])
                             .font(.caption.weight(.medium))
                             .onTapGesture(count: 2) { model.gains[i] = 0 }
@@ -151,11 +161,11 @@ struct EQWindowView: View {
                 if model.headphone != nil {
                     Button("Clear") { model.headphone = nil }
                 }
-                Button("Find Headphones…") { searching = true }
-                    .help("Search AutoEQ's database and download a correction profile")
                 Button("From File…") { importing = true }
                     .help("Load a ParametricEQ.txt you already have (EqualizerAPO format)")
             }
+            HeadphonePicker(model: model, catalog: catalog, showHeader: false)
+                .onChange(of: model.profileRevision) { importError = nil }
             if let importError {
                 Text(importError)
                     .font(.caption)
@@ -169,12 +179,7 @@ struct EQWindowView: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in
             handleImport(result)
         }
-        .sheet(isPresented: $searching) {
-            AutoEQSearchView(catalog: catalog) { profile in
-                model.headphone = profile
-                importError = nil
-            }
-        }
+
     }
 
     private var footnote: String {
@@ -195,7 +200,8 @@ struct EQWindowView: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let text = try String(contentsOf: url, encoding: .utf8)
-                model.headphone = try AutoEQParser.parse(text, name: Self.profileName(from: url))
+                let profile = try AutoEQParser.parse(text, name: Self.profileName(from: url))
+                model.headphone = try catalog.saveImport(profile)
                 importError = nil
             } catch {
                 importError = "Couldn't import \(url.lastPathComponent): \(error.localizedDescription)"
@@ -212,10 +218,6 @@ struct EQWindowView: View {
         name = name.trimmingCharacters(in: .whitespaces)
         return name.isEmpty ? "Imported profile" : name
     }
-
-    private static func format(_ db: Float) -> String {
-        abs(db) < 0.05 ? "0" : String(format: "%+.1f", db)
-    }
 }
 
 /// A vertical fader: drag or click anywhere on it. VoiceOver sees a normal slider.
@@ -224,6 +226,18 @@ struct VerticalFader: View {
     let range: ClosedRange<Float>
     var step: Float = 0.5
     var label: String = ""
+
+    @FocusState private var focused: Bool
+    @State private var hovered = false
+    @State private var heldArrow: KeyEquivalent?
+
+    private func nudge(_ key: KeyEquivalent) {
+        let delta: Float = key == .upArrow || key == .rightArrow ? 1 : -1
+        let next = min(range.upperBound, max(range.lowerBound, ((value * 10).rounded() + delta) / 10))
+        if next != value { value = next }
+    }
+
+    @Environment(\.isEnabled) private var enabled
 
     private static let pad: CGFloat = 8          // room for the thumb at the ends
     private static let thumbSize: CGFloat = 16
@@ -269,8 +283,102 @@ struct VerticalFader: View {
             )
         }
         .frame(width: 28, height: 170)
-        .accessibilityRepresentation {
-            Slider(value: $value, in: range, step: step) { Text(label) }
+        .focusable()
+        .focused($focused)
+        .focusEffectDisabled()
+        .onHover { inside in
+            hovered = inside
+            if !inside { heldArrow = nil }
+            if !inside || (enabled && !(NSApp.keyWindow?.firstResponder is NSTextView)) {
+                focused = inside
+            }
         }
+        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
+                    phases: [.down, .repeat, .up]) { key in
+            if key.phase == .up {
+                guard heldArrow == key.key else { return .ignored }
+                heldArrow = nil
+                return .handled
+            }
+            guard hovered, enabled, key.modifiers.intersection([.command, .option, .control]).isEmpty
+            else { return .ignored }
+            // Own the repeat cadence so system repeats never double-step.
+            if key.phase == .down && heldArrow != key.key {
+                heldArrow = key.key
+                nudge(key.key)
+            }
+            return .handled
+        }
+        .task(id: heldArrow) {
+            guard let key = heldArrow else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                while !Task.isCancelled && heldArrow == key && focused && hovered && enabled {
+                    nudge(key)
+                    try await Task.sleep(for: .milliseconds(65))
+                }
+            } catch { return }
+        }
+        .onChange(of: focused) { if !focused { heldArrow = nil } }
+        .onChange(of: enabled) { if !enabled { heldArrow = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            heldArrow = nil
+        }
+        .onDisappear { heldArrow = nil }
+        .help("Hover and tap or hold an arrow key for 0.1 dB steps")
+        .accessibilityRepresentation {
+            Slider(value: $value, in: range, step: 0.1) { Text(label) }
+        }
+    }
+}
+
+private struct BandReadout: View {
+    @Binding var value: Float
+    let label: String
+    @State private var draft = ""
+    @State private var editing = false
+    @FocusState private var focused: Bool
+
+    private var display: String {
+        let db = abs(value) < 0.005 ? 0 : value
+        let hundredths = (db * 100).rounded()
+        return String(format: hundredths.truncatingRemainder(dividingBy: 10) == 0 ? "%+.1f" : "%+.2f", db)
+    }
+
+    private var parsed: Float? {
+        guard let number = Float(draft.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: ",", with: ".")), EQModel.gainRange.contains(number)
+        else { return nil }
+        return number
+    }
+
+    var body: some View {
+        Group {
+            if editing {
+                TextField("dB", text: $draft)
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.center)
+                    .focused($focused)
+                    .onAppear { focused = true }
+                    .onSubmit {
+                        guard let parsed else { NSSound.beep(); return }
+                        value = parsed
+                        editing = false
+                    }
+                    .onExitCommand { editing = false }
+                    .onChange(of: focused) { if !focused { editing = false } }
+                    .background(RoundedRectangle(cornerRadius: 3)
+                        .stroke(parsed == nil ? Color.red : Color.accentColor))
+            } else {
+                Button(display) {
+                    draft = display
+                    editing = true
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .frame(width: 48)
+        .accessibilityLabel("\(label) hertz gain in decibels")
+        .help("Enter −12 to +12 dB. Return applies, Escape cancels.")
     }
 }

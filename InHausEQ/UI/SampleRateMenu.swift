@@ -2,9 +2,7 @@
 //  SampleRateMenu.swift
 //  InHausEQ
 //
-//  The output sample-rate menu, used in the EQ window and the menu bar panel. It always
-//  lists the standard rates up to 192 kHz (plus anything higher the output supports);
-//  rates the current output can't run at are grayed out.
+//  The output sample-rate menu, used in the EQ window and the menu bar panel. It always lists the standard rates up to 192 kHz (plus anything higher the output supports); rates the current output can't run at are grayed out.
 //
 
 import SwiftUI
@@ -38,7 +36,7 @@ struct SampleRateMenu: View {
                 .monospacedDigit()
         }
         .fixedSize()
-        .disabled(!audio.isRunning)
+        .disabled(!audio.isRunning || audio.matchMusic)
         .help("The output's sample rate, the same setting as Audio MIDI Setup")
     }
 
@@ -52,5 +50,35 @@ struct SampleRateMenu: View {
     static func formatRate(_ rate: Double) -> String {
         let khz = rate / 1000
         return khz == khz.rounded() ? "\(Int(khz)) kHz" : String(format: "%.1f kHz", khz)
+    }
+}
+
+struct SampleRateControls: View {
+    @Bindable var audio: AudioController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Sample rate")
+                Spacer()
+                SampleRateMenu(audio: audio)
+            }
+            HStack {
+                Text("Match Apple Music")
+                Spacer()
+                Toggle("Match Apple Music", isOn: $audio.matchMusic)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            .help("Follow Apple Music. Rate changes may briefly interrupt audio.")
+            if audio.matchMusic {
+                Text(audio.musicStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout)
+        .controlSize(.small)
     }
 }

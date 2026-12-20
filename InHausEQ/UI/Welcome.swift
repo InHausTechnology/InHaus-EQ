@@ -2,8 +2,7 @@
 //  Welcome.swift
 //  InHausEQ
 //
-//  First-launch window: where the app lives, the permission prompt that's coming next,
-//  and launch at login. Audio doesn't start (and macOS doesn't ask) until it's closed.
+//  First-launch window: where the app lives, the permission prompt that's coming next, and launch at login. Audio doesn't start (and macOS doesn't ask) until it's closed.
 //
 
 import SwiftUI

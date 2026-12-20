@@ -2,9 +2,7 @@
 //  MenuBarIcon.swift
 //  InHausEQ
 //
-//  The menu bar icon: a tiny live spectrum (7 bars) while audio is playing, the
-//  slider symbol otherwise. Drawn as a template image so it matches the menu bar's
-//  light or dark appearance.
+//  The menu bar icon: a tiny live spectrum (7 bars) while audio is playing, the slider symbol otherwise. Drawn as a template image so it matches the menu bar's light or dark appearance.
 //
 
 import SwiftUI

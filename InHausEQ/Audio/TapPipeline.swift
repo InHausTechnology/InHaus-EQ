@@ -3,8 +3,7 @@
 //  InHausEQ
 //
 //  One audio path: process tap -> private aggregate device -> IOProc -> eq_process -> output.
-//  Create it, call start(), call stop() (or let it deinit). The EQ engine passed in must
-//  outlive the pipeline: stop the pipeline before calling eq_destroy.
+//  Create it, call start(), call stop() (or let it deinit). The EQ engine passed in must outlive the pipeline: stop the pipeline before calling eq_destroy.
 //
 
 import Foundation

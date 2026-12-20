@@ -2,8 +2,7 @@
 //  HeadphonePicker.swift
 //  InHausEQ
 //
-//  Compact headphone search for the menu bar panel: shows the current profile,
-//  a search box, and results you click to download and apply.
+//  Compact headphone search for the menu bar panel: shows the current profile, a search box, and results you click to download and apply.
 //
 
 import SwiftUI
@@ -13,6 +12,7 @@ struct HeadphonePicker: View {
     @Bindable var model: EQModel
     let catalog: AutoEQCatalog
     var maxResults = 8
+    var showHeader = true
 
     @State private var query = ""
     @State private var loadingID: AutoEQEntry.ID?
@@ -20,35 +20,38 @@ struct HeadphonePicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "headphones")
-                    .foregroundStyle(.secondary)
-                Text(model.headphoneTitle ?? "No headphone profile")
-                    .lineLimit(1)
-                    .foregroundStyle(model.headphone == nil ? Color.secondary : Color.primary)
-                if let profile = model.headphone, model.isAdjusted {
-                    Text("based on \(profile.name)")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+            if showHeader {
+                HStack(spacing: 6) {
+                    Image(systemName: "headphones")
                         .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                if model.headphone != nil {
-                    Button {
-                        model.headphone = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
+                    Text(model.headphoneTitle ?? "No headphone profile")
+                        .lineLimit(1)
+                        .foregroundStyle(model.headphone == nil ? Color.secondary : Color.primary)
+                    if let profile = model.headphone, model.isAdjusted {
+                        Text("based on \(profile.name)")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Remove the headphone profile")
+                    Spacer(minLength: 4)
+                    if model.headphone != nil {
+                        Button {
+                            model.headphone = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Remove the headphone profile")
+                    }
                 }
+                .font(.callout)
             }
-            .font(.callout)
 
-            TextField("Find headphones, e.g. HD 660S2", text: $query)
+            TextField("Find headphone profile with AutoEQ", text: $query)
                 .textFieldStyle(.roundedBorder)
-                .controlSize(.small)
+                .controlSize(showHeader ? .small : .regular)
+                .onChange(of: model.profileRevision) { query = ""; errorText = nil }
 
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 results
@@ -66,33 +69,25 @@ struct HeadphonePicker: View {
 
     @ViewBuilder
     private var results: some View {
-        switch catalog.state {
-        case .idle, .loading:
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text("Downloading the headphone list…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        case .failed(let message):
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        case .ready:
-            let matches = catalog.search(query, limit: maxResults)
-            if matches.isEmpty {
-                Text("No matches")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(matches) { entry in
-                        HeadphoneResultRow(entry: entry, isLoading: loadingID == entry.id) {
-                            choose(entry)
-                        }
-                        .disabled(loadingID != nil)
+        let matches = catalog.search(query, limit: maxResults)
+        if !matches.isEmpty {
+            VStack(alignment: .leading, spacing: 1) {
+                ForEach(matches) { entry in
+                    HeadphoneResultRow(entry: entry, isLoading: loadingID == entry.id) {
+                        choose(entry)
                     }
+                    .disabled(loadingID != nil)
                 }
+            }
+        } else {
+            switch catalog.state {
+            case .idle, .loading:
+                ProgressView("Loading headphones…").controlSize(.small)
+            case .failed(let message):
+                Text(message).font(.caption).foregroundStyle(.secondary)
+                Button("Try Again") { Task { await catalog.refresh(quietly: false) } }
+            case .ready:
+                Text("No matches").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -100,14 +95,17 @@ struct HeadphonePicker: View {
     private func choose(_ entry: AutoEQEntry) {
         loadingID = entry.id
         errorText = nil
+        let revision = model.profileRevision
         Task {
+            defer { loadingID = nil }
             do {
-                model.headphone = try await catalog.fetchProfile(entry)
+                let profile = try await catalog.fetchProfile(entry)
+                guard revision == model.profileRevision else { return }
+                model.headphone = profile
                 query = ""
             } catch {
                 errorText = "Couldn't load \(entry.name): \(error.localizedDescription)"
             }
-            loadingID = nil
         }
     }
 }
@@ -145,6 +143,6 @@ private struct HeadphoneResultRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("\(entry.name), measured by \(entry.sourceLabel)")
+        .help(entry.path.hasPrefix("local:") ? "Saved on this Mac" : "\(entry.name), measured by \(entry.sourceLabel)")
     }
 }

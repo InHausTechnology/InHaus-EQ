@@ -29,8 +29,9 @@ final class AppVolumeManager {
         }
     }
 
-    /// Apps shown in the UI: playing now, or with their own pipeline.
+    /// Keep previously heard apps until their owning application quits.
     private(set) var apps: [AudioApp] = []
+    private(set) var muted = Set<String>()
     /// Remembered volumes, bundle ID -> percent. Apps at 100% aren't stored.
     private(set) var percents: [String: Float] = [:]
 
@@ -86,12 +87,12 @@ final class AppVolumeManager {
     func update(all: Set<AudioObjectID>, playing: Set<AudioObjectID>) {
         identities = identities.filter { all.contains($0.key) }
         let unknown = all.filter { identities[$0] == nil }
-        if !unknown.isEmpty {
-            let running = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) },
+        let running = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) },
                                      uniquingKeysWith: { first, _ in first })
-            for object in unknown {
-                identities[object] = Self.identify(object, running: running)
-            }
+        let runningIDs = Set(running.values.compactMap(\.bundleIdentifier))
+        if !muted.isSubset(of: runningIDs) { muted.formIntersection(runningIDs) }
+        for object in unknown {
+            identities[object] = Self.identify(object, running: running)
         }
 
         // Group process objects by app.
@@ -119,20 +120,25 @@ final class AppVolumeManager {
                     try? existing.pipeline.updateTapProcesses(objects)
                     exclusionsChanged = true
                 }
-            } else if let percent = percents[key], (retryAfter[key] ?? .distantPast) < Date() {
-                startPipeline(key, objects: objects, percent: percent)   // remembered volume
+            } else if (percents[key] != nil || muted.contains(key)), (retryAfter[key] ?? .distantPast) < Date() {
+                startPipeline(key, objects: objects)   // remembered volume
             }
         }
         if exclusionsChanged { onExclusionsChanged?() }
 
-        // What the UI shows.
-        let newApps: [AudioApp] = objectsByApp.compactMap { key, objects in
-            let isPlaying = playingApps.contains(key)
-            guard isPlaying || pipelines[key] != nil, let identity = info[key] else { return nil }
-            return AudioApp(id: key, name: identity.name, icon: identity.icon,
-                            processObjects: objects, isPlaying: isPlaying)
+        // A paused app can release its audio objects entirely. Never reuse stale IDs.
+        var visible = Dictionary(uniqueKeysWithValues: apps.filter { runningIDs.contains($0.id) }
+            .map { ($0.id, $0) })
+        for key in Set(visible.keys).union(playingApps).union(pipelines.keys) {
+            if let identity = info[key], let objects = objectsByApp[key] {
+                visible[key] = AudioApp(id: key, name: identity.name, icon: identity.icon,
+                                        processObjects: objects, isPlaying: playingApps.contains(key))
+            } else {
+                visible[key]?.processObjects = []
+                visible[key]?.isPlaying = false
+            }
         }
-        .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let newApps = visible.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         if newApps != apps { apps = newApps }
     }
 
@@ -143,7 +149,7 @@ final class AppVolumeManager {
         let current = pipelines
         for key in current.keys { stopPipeline(key) }
         for (key, entry) in current {
-            startPipeline(key, objects: entry.objects, percent: percents[key] ?? 100)
+            startPipeline(key, objects: entry.objects)
         }
         onExclusionsChanged?()
     }
@@ -157,7 +163,7 @@ final class AppVolumeManager {
     func setMasterDB(_ db: Float) {
         masterDB = db
         for (key, entry) in pipelines {
-            eq_set_master_gain_db(entry.engine, db + Self.percentToDB(percent(for: key)))
+            eq_set_master_gain_db(entry.engine, gainDB(for: key))
         }
     }
 
@@ -179,22 +185,45 @@ final class AppVolumeManager {
         percents[appID] = abs(p - 100) < 0.5 ? nil : p
         UserDefaults.standard.set(percents.mapValues { Double($0) }, forKey: Self.defaultsKey)
 
+        updateGain(for: appID)
+    }
+
+    func resetVolumes() {
+        muted.removeAll()
+        percents.removeAll()
+        UserDefaults.standard.removeObject(forKey: Self.defaultsKey)
+        for entry in pipelines.values {
+            eq_set_master_gain_db(entry.engine, masterDB)
+        }
+    }
+
+    func toggleMute(_ appID: String) {
+        if !muted.insert(appID).inserted { muted.remove(appID) }
+        updateGain(for: appID)
+    }
+
+    private func gainDB(for key: String) -> Float {
+        let level = percent(for: key)
+        return muted.contains(key) || level <= 0 ? -.infinity : masterDB + 20 * log10(level / 100)
+    }
+
+    private func updateGain(for appID: String) {
         if let entry = pipelines[appID] {
-            eq_set_master_gain_db(entry.engine, masterDB + Self.percentToDB(p))
-        } else if percents[appID] != nil, let app = apps.first(where: { $0.id == appID }) {
-            startPipeline(appID, objects: app.processObjects, percent: p)
+            eq_set_master_gain_db(entry.engine, gainDB(for: appID))
+        } else if (percents[appID] != nil || muted.contains(appID)), let app = apps.first(where: { $0.id == appID }) {
+            startPipeline(appID, objects: app.processObjects)
         }
     }
 
     // MARK: - Pipelines
 
     @discardableResult
-    private func startPipeline(_ key: String, objects: [AudioObjectID], percent: Float) -> Bool {
+    private func startPipeline(_ key: String, objects: [AudioObjectID]) -> Bool {
         guard outputDevice != kAudioObjectUnknown, !objects.isEmpty, let engine = eq_create(48000) else {
             return false
         }
         setBands(on: engine)
-        eq_set_master_gain_db(engine, masterDB + Self.percentToDB(percent))
+        eq_set_master_gain_db(engine, gainDB(for: key))
 
         let pipeline = TapPipeline(name: "app-\(key)",
                                    tapDescription: CATapDescription(stereoMixdownOfProcesses: objects),
@@ -226,10 +255,6 @@ final class AppVolumeManager {
         bands.withUnsafeBufferPointer { buffer in
             _ = eq_set_bands(engine, buffer.baseAddress, Int32(min(buffer.count, Int(EQ_MAX_BANDS))), preampDB)
         }
-    }
-
-    private static func percentToDB(_ percent: Float) -> Float {
-        percent <= 0 ? -60 : 20 * log10(percent / 100)
     }
 
     // MARK: - Which app owns a process

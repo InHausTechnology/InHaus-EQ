@@ -2,10 +2,7 @@
 //  SpectrumAnalyzer.swift
 //  InHausEQ
 //
-//  One shared analyzer for the whole app. It runs its own loop (30 fps while a graph is
-//  on screen, 20 fps for the menu bar icon alone, a slow idle check when nothing's
-//  playing) and publishes fresh levels; every view that reads them redraws on its own.
-//  The FFT itself runs in C (eq_spectrum).
+//  One shared analyzer for the whole app. It runs its own loop (about 60 fps while a graph is on screen, 20 fps for the menu bar icon alone, a slow idle check when nothing's playing) and publishes fresh levels; every view that reads them redraws on its own. The FFT itself runs in C (eq_spectrum).
 //
 
 import Foundation
@@ -75,7 +72,7 @@ final class SpectrumAnalyzer {
         if iconEnabled { updateIcon() }
         frame &+= 1
         if !isLive { return 250 }            // nothing playing: just check a few times a second
-        return wantsGraph ? 33 : 50
+        return wantsGraph ? 16 : 50
     }
 
     private func update(includeBefore: Bool) {
@@ -104,11 +101,12 @@ final class SpectrumAnalyzer {
         if isLive != anyLive { isLive = anyLive }
 
         let fall = releaseDBPerSecond * dt
+        let attack = 1 - exp(-dt / 0.055)
         var newAfter = after
         var newBefore = before
         for i in 0..<Self.points {
-            newAfter[i] = ballistics(current: newAfter[i], target: Self.toDB(powerAfter[i]), fall: fall)
-            newBefore[i] = ballistics(current: newBefore[i], target: Self.toDB(powerBefore[i]), fall: fall)
+            newAfter[i] = ballistics(current: newAfter[i], target: Self.toDB(powerAfter[i]), fall: fall, attack: attack)
+            newBefore[i] = ballistics(current: newBefore[i], target: Self.toDB(powerBefore[i]), fall: fall, attack: attack)
         }
         after = newAfter
         before = newBefore
@@ -152,9 +150,9 @@ final class SpectrumAnalyzer {
         }
     }
 
-    private func ballistics(current: Float, target: Float, fall: Float) -> Float {
+    private func ballistics(current: Float, target: Float, fall: Float, attack: Float) -> Float {
         if target >= current {
-            return current + (target - current) * 0.6       // fast attack, a touch of smoothing
+            return current + (target - current) * attack
         }
         return max(target, current - fall)                   // steady release
     }

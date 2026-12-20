@@ -16,7 +16,9 @@
 - **Every output keeps its own settings.** Speakers, headphones, AirPods and DACs each remember their EQ, and InHaus EQ switches automatically when you change outputs.
 - **Volume past 100%.** Boost up to 400%, with a soft limiter that keeps loud peaks from crackling.
 - **Per-app volume.** Turn any app that's playing down to 0% or up to 200%.
-- **Sample-rate control.** Set your output's sample rate (up to 192 kHz on devices that support it) from the menu bar.
+- **App mixer.** The equalizer window keeps paused sources until they quit. The menu bar shows active sources. Select the checkbox beside an app to gray out a source and silence it. Uncheck it to restore the saved volume. Mute clears when the source or InHaus EQ quits.
+- **Sample-rate control.** Set your output's sample rate (up to 192 kHz on devices that support it) from the menu bar. Enable **Match sample rate** below the rate picker to follow the playing track. Allow Automation access to Music when prompted. Matching is off by default. If Music reports no rate or the device cannot play it, the current rate stays in place. Switching can briefly interrupt playback. Turn matching off to choose a rate manually.
+- **Fine adjustments.** Drag a band in 0.5 dB steps or hover over its slider and press the arrow keys for 0.1 dB steps. Click the number above a band to enter a value from −12 to +12 dB. Press Return to apply or Escape to cancel.
 - **Stays out of the way.** Menu bar only, no Dock icon, optional launch at login.
 
 ## Requirements

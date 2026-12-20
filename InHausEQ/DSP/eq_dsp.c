@@ -11,8 +11,7 @@
 //  - Band coefficients are triple-buffered: the UI thread always writes a slot
 //    the audio thread is not reading, then publishes it with an atomic store.
 //  - Scalar settings (master, input gain, bypass) are single atomics.
-//  - Filter state belongs to the audio thread and is never reset by a swap,
-//    so moving a slider does not click.
+//  - Filter state belongs to the audio thread and is never reset by a swap, so moving a slider does not click.
 //
 
 #include "eq_dsp.h"
@@ -240,7 +239,7 @@ void eq_set_sample_rate(EQEngine *e, double sampleRate) {
 
 void eq_set_master_gain_db(EQEngine *e, float db) {
     if (!e || isnan(db)) return;
-    const double lin = pow(10.0, clampd(db, -60.0, 12.0) / 20.0);
+    const double lin = db == -INFINITY ? 0.0 : pow(10.0, clampd(db, -60.0, 12.0) / 20.0);
     atomic_store(&e->masterTarget, (float)lin);
 }
 
@@ -336,7 +335,8 @@ void eq_process(EQEngine *e,
 
     const double pre    = s->preampLin * (double)inGain;
     const double target = (double)atomic_load(&e->masterTarget);
-    const double coef   = atomic_load(&e->smoothCoef);
+    // Fade to digital silence in about 25 ms while retaining normal volume smoothing.
+    const double coef = atomic_load(&e->smoothCoef) * (target == 0 ? 20.0 : 1.0);
     const int    nb     = s->count;
     double g = e->masterCurrent;
     int bad = 0;
@@ -357,6 +357,7 @@ void eq_process(EQEngine *e,
         }
 
         g += (target - g) * coef;
+        if (target == 0 && g < 1e-7) g = 0;
         const double yl = soft_clip(x[0] * g);
         const double yr = soft_clip(x[1] * g);
         const int finite = isfinite(yl) && isfinite(yr);
@@ -636,7 +637,24 @@ int eq_selftest(void) {
         passed += report("f. analyzer sees the EQ change", ok, after[hiIndex]);
     }
 
+    /* g. mute, rebuild while muted, then restore a half-volume signal */
+    {
+        EQEngine *e = eq_create(fs);
+        for (int i = 0; i < n; i++) in[i] = 0.25f;
+        eq_set_master_gain_db(e, -INFINITY);
+        eq_process(e, in, in, 1, out, out2, 1, 2048);
+        int ok = out[0] > 0 && out[2047] == 0 && out2[2047] == 0;
+        eq_set_sample_rate(e, 96000);
+        eq_process(e, in, in, 1, out, out2, 1, 512);
+        ok = ok && out[0] == 0 && out2[511] == 0;
+        eq_set_master_gain_db(e, -6.0206f);
+        eq_process(e, in, in, 1, out, out2, 1, n);
+        ok = ok && fabs(out[n - 1] - 0.125) < 0.0001;
+        passed += report("g. mute, rate change and restore", ok, out[n - 1]);
+        eq_destroy(e);
+    }
+
     free(in); free(out); free(out2);
-    printf("eq_selftest: %d/6 passed\n", passed);
+    printf("eq_selftest: %d/7 passed\n", passed);
     return passed;
 }

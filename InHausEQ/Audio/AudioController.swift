@@ -78,6 +78,7 @@ final class AudioController {
         }
         watcher.onTick = { [weak self] all, playing in
             self?.appVolume.update(all: all, playing: playing)
+            self?.checkMusicRate()
         }
         watcher.onChange = { [weak self] newlyPlaying, inCall in
             self?.processesChanged(newlyPlaying: newlyPlaying, inCall: inCall)
@@ -148,6 +149,8 @@ final class AudioController {
         switchTask = nil
         permissionTask?.cancel()
         permissionTask = nil
+        musicQuery?.cancel()
+        musicQuery = nil
         watcher.stop()
         removeDeviceListener()
         for observer in observers {
@@ -165,6 +168,73 @@ final class AudioController {
     /// Every engine whose audio the analyzer should show: the global one plus per-app ones.
     var analyzerEngines: [OpaquePointer] {
         [engine] + appVolume.engines
+    }
+
+    var matchMusic = UserDefaults.standard.bool(forKey: "InHausEQ.matchMusic") {
+        didSet {
+            UserDefaults.standard.set(matchMusic, forKey: "InHausEQ.matchMusic")
+            musicQuery?.cancel()
+            musicQuery = nil
+            lastRequest = nil
+            musicStatus = "Waiting for Apple Music"
+            checkMusicRate()
+        }
+    }
+    private(set) var musicStatus = "Waiting for Apple Music"
+    @ObservationIgnored private var musicQuery: Task<Void, Never>?
+    @ObservationIgnored private var lastRequest: (device: AudioDeviceID, rate: Double, time: Date)?
+
+    // The aggregate tap itself runs both input and output. CoreSpeech can also
+    // keep both active while idle. Neither indicates a call that needs protection.
+    private var callBlocksMatching: Bool {
+        watcher.inCall.contains { process in
+            guard process != ownProcess, CA.pid(ofProcess: process) != getpid() else { return false }
+            return CA.bundleID(ofProcess: process) != "com.apple.CoreSpeech"
+        }
+    }
+
+    private func checkMusicRate() {
+        guard matchMusic, isRunning, musicQuery == nil else { return }
+        guard !callBlocksMatching else {
+            musicStatus = "Matching paused during calls"
+            return
+        }
+        guard let music = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").first else {
+            musicStatus = "Waiting for Apple Music"
+            return
+        }
+        let pid = music.processIdentifier
+        let device = outputDevice
+        musicQuery = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { MusicRate.read(pid: pid) }.value
+            guard let self, !Task.isCancelled else { return }
+            self.musicQuery = nil
+            guard self.matchMusic, self.isRunning, device == self.outputDevice,
+                  !self.callBlocksMatching, !music.isTerminated else { return }
+            switch result {
+            case .idle: self.musicStatus = "Waiting for playback"
+            case .denied: self.musicStatus = "Allow Music in Privacy & Security → Automation"
+            case .unavailable: self.musicStatus = "Music hasn’t reported a track rate"
+            case .playing(let rate):
+                let name = SampleRateMenu.formatRate(rate)
+                guard rate != self.sampleRate else {
+                    self.musicStatus = "Matched at " + name
+                    return
+                }
+                guard self.availableSampleRates.contains(rate) else {
+                    self.musicStatus = name + " unavailable on this output"
+                    return
+                }
+                if let last = self.lastRequest, last.device == device,
+                   Date().timeIntervalSince(last.time) < (last.rate == rate ? 30 : 3) {
+                    self.musicStatus = "Waiting to match " + name
+                    return
+                }
+                self.lastRequest = (device, rate, Date())
+                self.musicStatus = "Switching to " + name
+                self.setSampleRate(rate)
+            }
+        }
     }
 
     /// Asks the output device to switch rates. The rate listener rebuilds the pipelines
@@ -351,7 +421,7 @@ final class AudioController {
         guard let rate = try? CA.nominalSampleRate(outputDevice), rate != sampleRate else { return }
         sampleRate = rate
         // The EQ math depends on the rate, so rebuild everything at the new rate.
-        scheduleSwitch(force: true, delay: .milliseconds(300))
+        scheduleSwitch(force: true, delay: .milliseconds(100))
     }
 
     // MARK: - Sleep and quit
