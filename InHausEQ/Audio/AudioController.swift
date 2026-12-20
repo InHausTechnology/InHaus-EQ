@@ -21,7 +21,10 @@ final class AudioController {
     private(set) var isRunning = false
     private(set) var lastError: String?
     /// The output device's current sample rate, and the ones it supports.
-    private(set) var sampleRate: Double = 0
+    @ObservationIgnored var onRateChanged: (() -> Void)?
+    private(set) var sampleRate: Double = 0 {
+        didSet { if oldValue != sampleRate { onRateChanged?() } }
+    }
     private(set) var availableSampleRates: [Double] = []
     /// True when "System Audio Recording" is turned off for InHaus EQ. Nothing runs until
     /// it's turned back on (a tap without permission would only produce silence).
@@ -262,7 +265,7 @@ final class AudioController {
         appVolume.setMasterDB(db)
     }
 
-    /// EQ off = flat filters. Volume, per-app volume and the clipper keep working.
+    /// EQ off = flat filters. Volume, per-app volume and the peak limiter keep working.
     func setBypass(_ on: Bool) {
         bypassed = on
         pushBands()

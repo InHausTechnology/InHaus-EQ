@@ -8,10 +8,9 @@
 //  Threading:
 //  - One UI thread calls the eq_set_* functions.
 //  - One audio thread calls eq_process.
-//  - Band coefficients are triple-buffered: the UI thread always writes a slot
-//    the audio thread is not reading, then publishes it with an atomic store.
-//  - Scalar settings (master, input gain, bypass) are single atomics.
-//  - Filter state belongs to the audio thread and is never reset by a swap, so moving a slider does not click.
+//  - The writer and reader each own one slot. An atomic exchange trades
+//    either private slot for the mailbox. Unread edits may be coalesced.
+//  - Only the audio thread touches live filter banks during playback.
 //
 
 #include "eq_dsp.h"
@@ -23,8 +22,7 @@
 #include <string.h>
 
 #define EQ_SLOTS 3
-#define EQ_CLIP_KNEE 0.891     /* -1 dBFS: soft clipping starts here */
-#define EQ_CLIP_CEIL 0.999     /* output never reaches 1.0 */
+#define EQ_PENDING 4 /* flag above the two slot-index bits */
 #define EQ_MASTER_TAU 0.030    /* seconds */
 #define EQ_SCOPE_SIZE 65536    /* analyzer ring buffer, power of two, > 2 x largest FFT */
 
@@ -39,6 +37,11 @@ typedef struct {
     double preampLin;
 } CoeffSlot;
 
+typedef struct {
+    CoeffSlot coeff;
+    double z[EQ_MAX_BANDS][2][2];
+} FilterBank;
+
 struct EQEngine {
     /* UI-thread state */
     double fs;
@@ -48,21 +51,21 @@ struct EQEngine {
 
     /* Shared */
     CoeffSlot     slot[EQ_SLOTS];
-    atomic_int    published;
-    atomic_int    inUse;
+    atomic_int    mailbox;
+    int writerSlot, readerSlot;
     _Atomic float masterTarget;  /* linear */
     _Atomic float inputGain;     /* linear */
-    atomic_int    bypass;
     _Atomic double smoothCoef;   /* written only while stopped */
 
     /* Audio-thread state */
-    double z[EQ_MAX_BANDS][2][2]; /* [band][channel][z1,z2] */
+    FilterBank bank[2];
+    int current, fadeLeft, fadeLength, started;
     double masterCurrent;
-    int    lastSlot;
+    double limitGain, release;
+    int hold, holdLength;
 
-    /* Analyzer: the audio thread writes, the UI thread reads (a torn read only
-       affects one frame of the display). */
-    float       scope[2][EQ_SCOPE_SIZE];  /* [0] before EQ, [1] after, mono */
+    /* The UI can lag far enough for the writer to wrap during a read. */
+    _Atomic float scope[2][EQ_SCOPE_SIZE];
     atomic_uint scopePos;                 /* total samples written */
 
     /* Analyzer scratch (UI thread only). Twiddles are built once for the largest size;
@@ -163,12 +166,14 @@ static double smoothing_coef(double fs) {
     return 1.0 - exp(-1.0 / (EQ_MASTER_TAU * fs));
 }
 
-static double soft_clip(double x) {
-    const double ax = fabs(x);
-    if (ax <= EQ_CLIP_KNEE) return x;
-    const double room = EQ_CLIP_CEIL - EQ_CLIP_KNEE;
-    const double y = EQ_CLIP_KNEE + room * tanh((ax - EQ_CLIP_KNEE) / room);
-    return x < 0.0 ? -y : y;
+static void reset_audio(EQEngine *e) {
+    memset(e->bank, 0, sizeof(e->bank));
+    e->bank[0].coeff = e->slot[0];
+    e->current = e->started = e->fadeLeft = e->hold = 0;
+    e->fadeLength = (int)fmax(1, round(.015 * e->fs));
+    e->holdLength = (int)round(.030 * e->fs);
+    e->release = 1 - exp(-1 / (.080 * e->fs));
+    e->limitGain = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -183,14 +188,18 @@ EQEngine *eq_create(double sampleRate) {
     e->bandCount = 0;
     e->preampDB = 0.0f;
     for (int s = 0; s < EQ_SLOTS; s++) build_slot(e, &e->slot[s]);
-    atomic_init(&e->published, 0);
-    atomic_init(&e->inUse, 0);
+    e->writerSlot = 1;
+    e->readerSlot = 2;
+    atomic_init(&e->mailbox, 0);
+    reset_audio(e);
     atomic_init(&e->masterTarget, 1.0f);
     atomic_init(&e->inputGain, 1.0f);
-    atomic_init(&e->bypass, 0);
+    for (int i = 0; i < EQ_SCOPE_SIZE; ++i) {
+        atomic_init(&e->scope[0][i], 0);
+        atomic_init(&e->scope[1][i], 0);
+    }
     atomic_init(&e->smoothCoef, smoothing_coef(sampleRate));
     e->masterCurrent = 1.0;
-    e->lastSlot = 0;
     atomic_init(&e->scopePos, 0u);
     for (int k = 0; k < EQ_SPECTRUM_FFT_MAX / 2; k++) {
         e->cosTable[k] = cos(2.0 * M_PI * k / EQ_SPECTRUM_FFT_MAX);
@@ -217,14 +226,8 @@ int eq_set_bands(EQEngine *e, const EQBand *bands, int count, float preampDB) {
     e->bandCount = count;
     e->preampDB = preampDB;
 
-    /* Pick a slot that is neither published nor being read. One always exists. */
-    const int pub = atomic_load(&e->published);
-    const int use = atomic_load(&e->inUse);
-    int w = 0;
-    while (w == pub || w == use) w++;
-
-    build_slot(e, &e->slot[w]);
-    atomic_store(&e->published, w);
+    build_slot(e, &e->slot[e->writerSlot]);
+    e->writerSlot = atomic_exchange(&e->mailbox, e->writerSlot | EQ_PENDING) & ~EQ_PENDING;
     return 1;
 }
 
@@ -233,7 +236,7 @@ void eq_set_sample_rate(EQEngine *e, double sampleRate) {
     e->fs = sampleRate;
     for (int s = 0; s < EQ_SLOTS; s++) build_slot(e, &e->slot[s]);
     atomic_store(&e->smoothCoef, smoothing_coef(sampleRate));
-    memset(e->z, 0, sizeof(e->z));
+    reset_audio(e);
     e->masterCurrent = (double)atomic_load(&e->masterTarget);
 }
 
@@ -249,9 +252,13 @@ void eq_set_input_gain(EQEngine *e, float linear) {
     atomic_store(&e->inputGain, (float)clampd(linear, 1.0, 8.0));
 }
 
-void eq_set_bypass(EQEngine *e, int bypass) {
-    if (!e) return;
-    atomic_store(&e->bypass, bypass ? 1 : 0);
+// Rotate numerator and denominator by exp(jw) before squaring to avoid
+// cancellation near DC at high sample rates.
+static double magnitude_db(Biquad q, double c, double s) {
+    double nr = (q.b0 + q.b2) * c + q.b1, ni = (q.b0 - q.b2) * s;
+    double dr = (1 + q.a2) * c + q.a1, di = (1 - q.a2) * s;
+    double num = nr * nr + ni * ni, den = dr * dr + di * di;
+    return num > 0 && den > 0 ? 10 * log10(num / den) : 0;
 }
 
 double eq_response_db(const EQBand *bands, int count, float preampDB,
@@ -262,28 +269,76 @@ double eq_response_db(const EQBand *bands, int count, float preampDB,
 
     const double f  = clampd(freqHz, 1.0, 0.4999 * sampleRate);
     const double w  = 2.0 * M_PI * f / sampleRate;
-    const double c1 = cos(w);
-    const double c2 = cos(2.0 * w);
-
     double db = 20.0 * log10(preamp_linear(preampDB));
     for (int i = 0; i < count; i++) {
         EQBand clean;
-        if (!sanitize_band(&bands[i], sampleRate, &clean)) continue;
-        const Biquad q = make_biquad(&clean, sampleRate);
-        const double num = q.b0 * q.b0 + q.b1 * q.b1 + q.b2 * q.b2
-                         + 2.0 * (q.b0 * q.b1 + q.b1 * q.b2) * c1
-                         + 2.0 * q.b0 * q.b2 * c2;
-        const double den = 1.0 + q.a1 * q.a1 + q.a2 * q.a2
-                         + 2.0 * (q.a1 + q.a1 * q.a2) * c1
-                         + 2.0 * q.a2 * c2;
-        if (num > 0.0 && den > 0.0) db += 10.0 * log10(num / den);
+        if (sanitize_band(&bands[i], sampleRate, &clean))
+            db += magnitude_db(make_biquad(&clean, sampleRate), cos(w), sin(w));
     }
     return db;
+}
+
+// UI thread only. Scan the combined curve, including the exact centers of
+// narrow peaks and the endpoints for shelves. This estimates steady-state
+// headroom, not a bound on transients or subsequent volume boosts.
+float eq_auto_preamp_db(const EQBand *bands, int count, float requested, double fs) {
+    if (!isfinite(fs) || fs <= 0) fs = 48000;
+    Biquad filters[EQ_MAX_BANDS];
+    double centers[EQ_MAX_BANDS];
+    int n = 0;
+    for (int i = 0; bands && i < count && i < EQ_MAX_BANDS; ++i) {
+        EQBand clean;
+        if (!sanitize_band(&bands[i], fs, &clean)) continue;
+        centers[n] = clean.freqHz;
+        filters[n++] = make_biquad(&clean, fs);
+    }
+    double peak = 0;
+    for (int i = -n; n && i <= 1024; ++i) {
+        double hz = i < 0 ? centers[-i - 1] :
+                    i == 0 ? 0 : 5 * pow(fs / 10, (i - 1) / 1023.0);
+        double w = 2 * M_PI * hz / fs, c = cos(w), s = sin(w), db = 0;
+        for (int j = 0; j < n; ++j) db += magnitude_db(filters[j], c, s);
+        peak = fmax(peak, db);
+    }
+    return (float)clampd(fmin(requested, -peak), -30, 0);
 }
 
 /* ------------------------------------------------------------------ */
 /* Audio thread                                                        */
 /* ------------------------------------------------------------------ */
+
+static void receive_edit(EQEngine *e) {
+    if (e->fadeLeft || !(atomic_load(&e->mailbox) & EQ_PENDING)) return;
+    e->readerSlot = atomic_exchange(&e->mailbox, e->readerSlot) & ~EQ_PENDING;
+    FilterBank *old = &e->bank[e->current];
+    FilterBank *next = &e->bank[1 - e->current];
+    next->coeff = e->slot[e->readerSlot];
+    // Unchanged upstream filters see identical inputs. Preserve their history.
+    // Other filters start clean and warm up during the crossfade.
+    int same = 1;
+    for (int i = 0; i < EQ_MAX_BANDS; ++i) {
+        if (memcmp(&old->coeff.bq[i], &next->coeff.bq[i], sizeof(Biquad))) same = 0;
+        if (same) memcpy(next->z[i], old->z[i], sizeof(next->z[i]));
+        else memset(next->z[i], 0, sizeof(next->z[i]));
+    }
+    e->current = 1 - e->current;
+    if (e->started) e->fadeLeft = e->fadeLength;
+}
+
+static inline double filtered(FilterBank *bank, int ch, double x) {
+    for (int b = 0; b < bank->coeff.count; ++b) {
+        if (!bank->coeff.active[b]) continue;
+        const Biquad *q = &bank->coeff.bq[b];
+        double *z = bank->z[b][ch];
+        double y = q->b0 * x + z[0];
+        z[0] = q->b1 * x - q->a1 * y + z[1];
+        z[1] = q->b2 * x - q->a2 * y;
+        x = y;
+    }
+    // Apply the linear preamp here so preamp edits share the filter fade
+    // without changing the history of the biquads.
+    return x * bank->coeff.preampLin;
+}
 
 void eq_process(EQEngine *e,
                 const float *inL, const float *inR, int inStride,
@@ -296,70 +351,50 @@ void eq_process(EQEngine *e,
     const unsigned scopeStart = atomic_load_explicit(&e->scopePos, memory_order_relaxed);
     const unsigned scopeMask = EQ_SCOPE_SIZE - 1;
 
-    if (atomic_load(&e->bypass)) {
-        for (int i = 0; i < frames; i++) {
-            const float l = inL[i * inStride] * inGain;
-            const float r = inR[i * inStride] * inGain;
-            outL[i * outStride] = l;
-            outR[i * outStride] = r;
-            const float mono = isfinite(l + r) ? 0.5f * (l + r) : 0.0f;
-            e->scope[0][(scopeStart + (unsigned)i) & scopeMask] = mono;
-            e->scope[1][(scopeStart + (unsigned)i) & scopeMask] = mono;
-        }
-        atomic_store_explicit(&e->scopePos, scopeStart + (unsigned)frames, memory_order_release);
-        return;
-    }
-
-    /* Grab the newest coefficients and mark them in use. The re-check makes sure
-       the UI thread can't start rewriting this slot under us. */
-    int idx = atomic_load(&e->published);
-    for (int tries = 0; tries < 4; tries++) {
-        atomic_store(&e->inUse, idx);
-        const int again = atomic_load(&e->published);
-        if (again == idx) break;
-        idx = again;
-    }
-    const CoeffSlot *s = &e->slot[idx];
-
-    /* A band that was off and is now on starts from silence, not stale state. */
-    if (idx != e->lastSlot) {
-        const CoeffSlot *prev = &e->slot[e->lastSlot];
-        for (int b = 0; b < EQ_MAX_BANDS; b++) {
-            if (s->active[b] && !prev->active[b]) {
-                e->z[b][0][0] = e->z[b][0][1] = 0.0;
-                e->z[b][1][0] = e->z[b][1][1] = 0.0;
-            }
-        }
-        e->lastSlot = idx;
-    }
-
-    const double pre    = s->preampLin * (double)inGain;
+    receive_edit(e);
+    e->started = 1;
+    FilterBank *current = &e->bank[e->current];
+    FilterBank *previous = &e->bank[1 - e->current];
     const double target = (double)atomic_load(&e->masterTarget);
     // Fade to digital silence in about 25 ms while retaining normal volume smoothing.
     const double coef = atomic_load(&e->smoothCoef) * (target == 0 ? 20.0 : 1.0);
-    const int    nb     = s->count;
     double g = e->masterCurrent;
     int bad = 0;
 
     for (int i = 0; i < frames; i++) {
-        double x[2] = { (double)inL[i * inStride] * pre, (double)inR[i * inStride] * pre };
+        const double left = (double)inL[i * inStride] * inGain;
+        const double right = (double)inR[i * inStride] * inGain;
+        double yl = filtered(current, 0, left);
+        double yr = filtered(current, 1, right);
+        if (e->fadeLeft) {
+            const double t = (double)e->fadeLeft-- / e->fadeLength;
+            const double mix = t * t * (3 - 2 * t);
+            yl += mix * (filtered(previous, 0, left) - yl);
+            yr += mix * (filtered(previous, 1, right) - yr);
+        }
+        g += (target - g) * coef;
+        if (fabs(target - g) < (target == 0 ? 1e-7 : 1e-12)) g = target;
+        yl *= g;
+        yr *= g;
 
-        for (int b = 0; b < nb; b++) {
-            if (!s->active[b]) continue;
-            const Biquad *q = &s->bq[b];
-            for (int ch = 0; ch < 2; ch++) {
-                double *z = e->z[b][ch];
-                const double y = q->b0 * x[ch] + z[0];
-                z[0] = q->b1 * x[ch] - q->a1 * y + z[1];
-                z[1] = q->b2 * x[ch] - q->a2 * y;
-                x[ch] = y;
+        // Stereo-linked sample peak limiter. No lookahead or gain reduction
+        // until overload. Hold across bass cycles, then release gradually.
+        const double peak = fmax(fabs(yl), fabs(yr));
+        if (peak > 1 && peak * e->limitGain >= 1) {
+            e->limitGain = 1 / peak;
+            e->hold = e->holdLength;
+        } else if (e->hold) {
+            --e->hold;
+        } else if (e->limitGain < 1) {
+            e->limitGain += (1 - e->limitGain) * e->release;
+            if (1 - e->limitGain < 1e-8) e->limitGain = 1;
+            if (peak * e->limitGain > 1) {
+                e->limitGain = 1 / peak;
+                e->hold = e->holdLength;
             }
         }
-
-        g += (target - g) * coef;
-        if (target == 0 && g < 1e-7) g = 0;
-        const double yl = soft_clip(x[0] * g);
-        const double yr = soft_clip(x[1] * g);
+        yl *= e->limitGain;
+        yr *= e->limitGain;
         const int finite = isfinite(yl) && isfinite(yr);
         if (!finite) bad = 1;
         outL[i * outStride] = (float)yl;
@@ -367,8 +402,8 @@ void eq_process(EQEngine *e,
 
         const unsigned slot = (scopeStart + (unsigned)i) & scopeMask;
         const double before = 0.5 * ((double)inL[i * inStride] + (double)inR[i * inStride]) * (double)inGain;
-        e->scope[0][slot] = isfinite(before) ? (float)before : 0.0f;
-        e->scope[1][slot] = finite ? (float)(0.5 * (yl + yr)) : 0.0f;
+        atomic_store_explicit(&e->scope[0][slot], isfinite(before) ? (float)before : 0.0f, memory_order_relaxed);
+        atomic_store_explicit(&e->scope[1][slot], finite ? (float)(0.5 * (yl + yr)) : 0.0f, memory_order_relaxed);
     }
     atomic_store_explicit(&e->scopePos, scopeStart + (unsigned)frames, memory_order_release);
 
@@ -378,7 +413,9 @@ void eq_process(EQEngine *e,
             outL[i * outStride] = 0.0f;
             outR[i * outStride] = 0.0f;
         }
-        memset(e->z, 0, sizeof(e->z));
+        for (int k = 0; k < 2; ++k) memset(e->bank[k].z, 0, sizeof(e->bank[k].z));
+        e->limitGain = 1;
+        e->hold = 0;
         g = target;
     }
     e->masterCurrent = isfinite(g) ? g : target;
@@ -533,14 +570,14 @@ int eq_selftest(void) {
     /* a. no bands: output equals input */
     {
         EQEngine *e = eq_create(fs);
-        fill_sine(in, n, 1000.0, fs, 0.5);
+        fill_sine(in, n, 1000.0, fs, 1.0);
         eq_process(e, in, in, 1, out, out2, 1, n);
         double worst = 0.0;
         for (int i = 0; i < n; i++) {
             const double d = fabs((double)out[i] - (double)in[i]);
             if (d > worst) worst = d;
         }
-        passed += report("a. flat = untouched", worst <= 1e-6, worst);
+        passed += report("a. flat = untouched", worst == 0, worst);
         eq_destroy(e);
     }
 
@@ -588,7 +625,7 @@ int eq_selftest(void) {
         eq_destroy(e);
     }
 
-    /* e. +12 dB master on a loud sine stays below full scale */
+    /* e. +12 dB master on a loud sine stays within full scale */
     {
         EQEngine *e = eq_create(fs);
         eq_set_master_gain_db(e, 12.0f);
@@ -596,7 +633,7 @@ int eq_selftest(void) {
         eq_process(e, in, in, 1, out, out2, 1, n);
         double worst = 0.0;
         for (int i = 0; i < n; i++) if (fabs(out[i]) > worst) worst = fabs(out[i]);
-        passed += report("e. clipper keeps |out| < 1.0", worst < 1.0, worst);
+        passed += report("e. limiter keeps |out| <= 1.0", worst == 1.0, worst);
         eq_destroy(e);
     }
 

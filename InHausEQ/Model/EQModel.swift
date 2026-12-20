@@ -35,6 +35,13 @@ final class EQModel {
     var gains: [Float] = Array(repeating: 0, count: 10) { didSet { changed(bands: true) } }
     var preampDB: Float = 0 { didSet { changed(bands: true) } }
     var masterPercent: Float = 100 { didSet { changed(master: true) } }
+    var autoHeadroom = UserDefaults.standard.bool(forKey: "autoHeadroom") {
+        didSet {
+            UserDefaults.standard.set(autoHeadroom, forKey: "autoHeadroom")
+            pushBands()
+        }
+    }
+    private(set) var effectivePreampDB: Float = 0
     var bypass = false { didSet { audio.setBypass(bypass) } }
     /// Picking (or clearing) a headphone profile starts fresh: your slider and preamp
     /// changes are cleared, so the sliders show exactly that profile.
@@ -76,6 +83,7 @@ final class EQModel {
         pushBands()
         pushMaster()
         audio.setBypass(bypass)
+        audio.onRateChanged = { [weak self] in self?.pushBands() }
         audio.onOutputDeviceChanged = { [weak self] oldUID, newUID in
             self?.outputDeviceChanged(from: oldUID, to: newUID)
         }
@@ -83,6 +91,10 @@ final class EQModel {
 
     /// The full filter chain the engine runs: headphone correction first, then the 10 bands.
     func chain() -> (bands: [EQBand], preampDB: Float) {
+        (configuredBands(), effectivePreampDB)
+    }
+
+    private func configuredBands() -> [EQBand] {
         var bands: [EQBand] = []
         if let profile = headphone {
             for f in profile.filters.prefix(AutoEQParser.maxFilters) {
@@ -93,7 +105,7 @@ final class EQModel {
             bands.append(EQBand(type: Int32(EQ_PEAK.rawValue), freqHz: Self.frequencies[i],
                                 gainDB: gain, q: Self.bandQ, enabled: gain == 0 ? 0 : 1))
         }
-        return (bands, (headphone?.preampDB ?? 0) + preampDB)
+        return bands
     }
 
     // MARK: - What the sliders show
@@ -137,13 +149,14 @@ final class EQModel {
 
     /// Master volume as dB. 100% = 0 dB, 200% = +6 dB, 400% = +12 dB.
     var masterDB: Float {
-        guard masterPercent > 0 else { return -60 }
+        guard masterPercent > 0 else { return -.infinity }
         return min(max(20 * log10(masterPercent / 100), -60), 12)
     }
 
     /// Reset audio controls without deleting the library or other output profiles.
     func reset() {
         audio.matchMusic = false
+        autoHeadroom = false
         apply(.flat)
         bypass = false
         audio.appVolume.resetVolumes()
@@ -206,8 +219,12 @@ final class EQModel {
     }
 
     private func pushBands() {
-        let c = chain()
-        audio.setBands(c.bands, preampDB: c.preampDB)
+        let bands = configuredBands()
+        let requested = correctionPreampDB + preampDB
+        effectivePreampDB = autoHeadroom ? bands.withUnsafeBufferPointer {
+            eq_auto_preamp_db($0.baseAddress, Int32($0.count), requested, audio.sampleRate)
+        } : requested
+        audio.setBands(bands, preampDB: effectivePreampDB)
     }
 
     private func pushMaster() {

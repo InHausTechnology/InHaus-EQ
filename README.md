@@ -14,7 +14,8 @@
 - **Live spectrum analyzer.** Watch what's playing before and after the EQ, drawn right behind the EQ curve. The menu bar icon can show a live meter too.
 - **Headphone correction from AutoEQ.** Search thousands of headphones and IEMs and apply a correction profile in one click, or load your own `ParametricEQ.txt`.
 - **Every output keeps its own settings.** Speakers, headphones, AirPods and DACs each remember their EQ, and InHaus EQ switches automatically when you change outputs.
-- **Volume past 100%.** Boost up to 400%, with a soft limiter that keeps loud peaks from crackling.
+- **Volume past 100%.** Boost up to 400%, with a stereo-linked sample peak limiter that engages above full scale and releases gradually. EQ off keeps master and per-app volume controls active.
+- **Auto Headroom.** Enable this below Preamp to reduce gain based on the combined EQ curve across all outputs. It preserves your slider settings. Transients and volume boosts above 100% can still trigger limiting.
 - **Per-app volume.** Turn any app that's playing down to 0% or up to 200%.
 - **App mixer.** The equalizer window keeps paused sources until they quit. The menu bar shows active sources. Select the checkbox beside an app to gray out a source and silence it. Uncheck it to restore the saved volume. Mute clears when the source or InHaus EQ quits.
 - **Sample-rate control.** Set your output's sample rate (up to 192 kHz on devices that support it) from the menu bar. Enable **Match sample rate** below the rate picker to follow the playing track. Allow Automation access to Music when prompted. Matching is off by default. If Music reports no rate or the device cannot play it, the current rate stays in place. Switching can briefly interrupt playback. Turn matching off to choose a rate manually.

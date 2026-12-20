@@ -2,7 +2,7 @@
 //  eq_dsp.h
 //  InHausEQ
 //
-//  Real-time EQ core: biquad filters, master gain, soft clipper.
+//  Real-time EQ core: biquad filters, master gain, stereo peak limiter.
 //  Plain C11 so it is safe to call from the Core Audio IOProc.
 //
 
@@ -43,12 +43,12 @@ void   eq_set_sample_rate(EQEngine *e, double sampleRate);
 void   eq_set_master_gain_db(EQEngine *e, float db);
 /* Linear input gain (tap headroom fix), clamped 1...8. */
 void   eq_set_input_gain(EQEngine *e, float linear);
-/* 1 = bypass (input * inputGain straight through), 0 = normal. */
-void   eq_set_bypass(EQEngine *e, int bypass);
 /* Pure function for the UI curve: whole-chain magnitude at freqHz, in dB, preamp included. */
 double eq_response_db(const EQBand *bands, int count, float preampDB,
                       double sampleRate, double freqHz);
-/* Runs 6 checks, prints each result, returns how many passed. Not real-time safe. */
+/* Limit the requested preamp to compensate for estimated peak EQ boost. */
+float eq_auto_preamp_db(const EQBand *bands, int count, float requested, double fs);
+/* Runs 7 checks, prints each result, returns how many passed. Not real-time safe. */
 int    eq_selftest(void);
 
 /* ---- Spectrum analyzer (UI thread) ---- */

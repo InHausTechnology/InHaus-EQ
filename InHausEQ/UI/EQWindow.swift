@@ -33,6 +33,16 @@ struct EQWindowView: View {
                 faders
                 Divider()
                 preampRow
+                HStack {
+                    Toggle("Auto Headroom", isOn: $model.autoHeadroom)
+                        .help("Lower the preamp when EQ boosts would exceed full scale. Applies to all outputs and leaves volume controls unchanged.")
+                    Spacer()
+                    if model.autoHeadroom && !model.bypass {
+                        Text(String(format: "Effective preamp %+.1f dB", model.effectivePreampDB))
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Divider()
                 AppVolumeList(manager: audio.appVolume, includePaused: true)
                 Divider()
