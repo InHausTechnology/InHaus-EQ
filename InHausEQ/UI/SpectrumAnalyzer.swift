@@ -42,7 +42,7 @@ final class SpectrumAnalyzer {
     @ObservationIgnored private var lastUpdate = Date()
 
     /// Rises quickly, falls at this many dB per second (like a real meter).
-    private let releaseDBPerSecond: Float = 48
+    private let releaseDBPerSecond: Float = 80
 
     init(engines: @escaping @MainActor () -> [OpaquePointer]) {
         self.engines = engines
@@ -69,7 +69,7 @@ final class SpectrumAnalyzer {
             return 500
         }
         update(includeBefore: wantsGraph)   // the icon only needs the after-EQ levels
-        if iconEnabled { updateIcon() }
+        updateIcon()   // The dropdown also uses these levels while its graph is visible.
         frame &+= 1
         if !isLive { return 250 }            // nothing playing: just check a few times a second
         return wantsGraph ? 16 : 50
@@ -101,7 +101,7 @@ final class SpectrumAnalyzer {
         if isLive != anyLive { isLive = anyLive }
 
         let fall = releaseDBPerSecond * dt
-        let attack = 1 - exp(-dt / 0.055)
+        let attack = 1 - exp(-dt / 0.020)
         var newAfter = after
         var newBefore = before
         for i in 0..<Self.points {

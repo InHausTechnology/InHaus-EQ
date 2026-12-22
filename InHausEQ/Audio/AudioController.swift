@@ -16,6 +16,11 @@ import os
 @MainActor
 @Observable
 final class AudioController {
+    private(set) var outputKind: OutputKind = .other
+    @ObservationIgnored private var sourceListener: AudioObjectPropertyListenerBlock?
+    @ObservationIgnored private var sourceAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyDataSource, mScope: kAudioObjectPropertyScopeOutput,
+        mElement: kAudioObjectPropertyElementMain)
     private(set) var outputName = ""
     private(set) var outputUID = ""
     private(set) var isRunning = false
@@ -162,6 +167,7 @@ final class AudioController {
         }
         observers.removeAll()
         appVolume.stopAll()
+        removeSourceListener()
         removeRateListener()
         pipeline?.stop()
         pipeline = nil
@@ -284,7 +290,7 @@ final class AudioController {
     // MARK: - Pipeline
 
     private var excludeList: [AudioObjectID] {
-        var list: [AudioObjectID] = []
+        var list = Array(watcher.systemSounds)
         if let own = ownProcess { list.append(own) }
         for process in watcher.inCall where !list.contains(process) { list.append(process) }
         for process in appVolume.excludedObjects where !list.contains(process) { list.append(process) }
@@ -300,12 +306,18 @@ final class AudioController {
         do {
             let target = try device ?? CA.defaultOutputDevice()
             let description = CATapDescription(stereoGlobalTapButExcludeProcesses: excludeList)
+            if #available(macOS 26.0, *) {
+                // Cover even the first sound before the process-list callback arrives.
+                description.bundleIDs = Array(ProcessWatcher.systemBundles)
+            }
             let next = TapPipeline(name: "global", tapDescription: description,
                                    outputDevice: target, engine: engine)
             try next.start()
             pipeline = next
+            removeSourceListener()
             outputDevice = target
-            outputName = CA.deviceName(target)
+            refreshOutputIdentity()
+            watchOutputSource()
             outputUID = (try? CA.deviceUID(target)) ?? ""
             lastError = nil
             isRunning = true
@@ -378,7 +390,10 @@ final class AudioController {
 
     private func switchOutput(force: Bool) async {
         guard started, !needsPermission, let newDevice = try? CA.defaultOutputDevice() else { return }
-        if !force && newDevice == outputDevice && pipeline?.isRunning == true { return }
+        if !force && newDevice == outputDevice && pipeline?.isRunning == true {
+            refreshOutputIdentity()
+            return
+        }
 
         pipeline?.stop()
         pipeline = nil
@@ -391,6 +406,28 @@ final class AudioController {
         }
 
         rebuild(on: newDevice, forceApps: force)
+    }
+
+    private func refreshOutputIdentity() {
+        outputName = CA.deviceName(outputDevice)
+        outputKind = CA.outputKind(outputDevice, name: outputName)
+    }
+
+    // Some Macs switch the headphone jack on the existing built-in device.
+    private func watchOutputSource() {
+        guard AudioObjectHasProperty(outputDevice, &sourceAddress) else { return }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.refreshOutputIdentity() }
+        }
+        if AudioObjectAddPropertyListenerBlock(outputDevice, &sourceAddress, .main, block) == noErr {
+            sourceListener = block
+        }
+    }
+
+    private func removeSourceListener() {
+        guard let sourceListener else { return }
+        AudioObjectRemovePropertyListenerBlock(outputDevice, &sourceAddress, .main, sourceListener)
+        self.sourceListener = nil
     }
 
     // MARK: - Sample rate changes (from our picker or Audio MIDI Setup)

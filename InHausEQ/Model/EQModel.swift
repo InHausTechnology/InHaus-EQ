@@ -71,7 +71,7 @@ final class EQModel {
 
     /// The device these settings belong to.
     private(set) var deviceName = ""
-    @ObservationIgnored private var deviceUID = ""
+    private(set) var deviceUID = ""
     @ObservationIgnored private var applying = false
 
     private let audio: AudioController

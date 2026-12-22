@@ -2,11 +2,10 @@
 //  LaunchAtLogin.swift
 //  InHausEQ
 //
-//  Start-at-login (System Settings → General → Login Items) and the About panel.
+//  Start-at-login (System Settings → General → Login Items).
 //
 
 import Foundation
-import AppKit
 import ServiceManagement
 
 enum LaunchAtLogin {
@@ -31,26 +30,5 @@ enum LaunchAtLogin {
         } catch {
             return "Couldn't change Launch at Login: \(error.localizedDescription)"
         }
-    }
-}
-
-enum AboutPanel {
-    static func show() {
-        let credits = """
-        A system-wide equalizer for your Mac.
-
-        Headphone corrections come from AutoEQ by Jaakko Pasanen (MIT License), \
-        built from measurements by oratory1990, crinacle, Rtings and others credited \
-        in the AutoEQ project.
-        """
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        let text = NSAttributedString(string: credits, attributes: [
-            .font: NSFont.systemFont(ofSize: 11),
-            .foregroundColor: NSColor.secondaryLabelColor,
-            .paragraphStyle: style,
-        ])
-        NSApp.activate()
-        NSApp.orderFrontStandardAboutPanel(options: [.credits: text])
     }
 }

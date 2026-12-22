@@ -48,7 +48,7 @@ struct HeadphonePicker: View {
                 .font(.callout)
             }
 
-            TextField("Find headphone profile with AutoEQ", text: $query)
+            TextField("Search AutoEQ", text: $query)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(showHeader ? .small : .regular)
                 .onChange(of: model.profileRevision) { query = ""; errorText = nil }
@@ -143,6 +143,6 @@ private struct HeadphoneResultRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(entry.path.hasPrefix("local:") ? "Saved on this Mac" : "\(entry.name), measured by \(entry.sourceLabel)")
+        .help("\(entry.name), measured by \(entry.sourceLabel)")
     }
 }

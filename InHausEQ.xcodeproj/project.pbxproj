@@ -14,6 +14,7 @@
 		346E325030918C000008A3E7 /* Exceptions for "InHausEQ" folder in "InHausEQ" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				AppIcon.icon,
 				Info.plist,
 			);
 			target = 346E324030918BAD0008A3E7 /* InHausEQ */;
@@ -276,7 +277,8 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				CURRENT_PROJECT_VERSION = 4;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.inhausrepair.eq;
 				PRODUCT_MODULE_NAME = InHausEQ;
 				PRODUCT_NAME = "InHaus EQ";
@@ -315,7 +317,8 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0.2;
+				CURRENT_PROJECT_VERSION = 4;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.inhausrepair.eq;
 				PRODUCT_MODULE_NAME = InHausEQ;
 				PRODUCT_NAME = "InHaus EQ";

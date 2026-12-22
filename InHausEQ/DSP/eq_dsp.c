@@ -24,7 +24,7 @@
 #define EQ_SLOTS 3
 #define EQ_PENDING 4 /* flag above the two slot-index bits */
 #define EQ_MASTER_TAU 0.030    /* seconds */
-#define EQ_SCOPE_SIZE 65536    /* analyzer ring buffer, power of two, > 2 x largest FFT */
+#define EQ_SCOPE_SIZE 65536    /* analyzer ring buffer, power of two, 2 x largest FFT */
 
 typedef struct {
     double b0, b1, b2, a1, a2;
@@ -433,11 +433,10 @@ double eq_get_sample_rate(const EQEngine *e) {
     return e ? e->fs : 0.0;
 }
 
-/* FFT size for a sample rate: doubles until bins are no wider than ~17.6 Hz
-   (4096 at 44.1/48k, 8192 at 88.2/96k, 16384 at 176.4/192k), capped at the max. */
+/* Keep bass bins about 5–6 Hz apart across standard music rates. */
 static int spectrum_size(double fs) {
     int n = EQ_SPECTRUM_FFT;
-    while (n < EQ_SPECTRUM_FFT_MAX && fs / n > 17.6) n <<= 1;
+    while (n < EQ_SPECTRUM_FFT_MAX && fs / n > 6.0) n <<= 1;
     return n;
 }
 
@@ -472,26 +471,15 @@ static void fft_inplace(double *re, double *im, int n, const double *cosT, const
     }
 }
 
-int eq_spectrum(EQEngine *e, int post, double minHz, double maxHz, float *outDB, int points) {
-    if (!e || !outDB || points <= 0) return 0;
-    const int which = post ? 1 : 0;
-    const double fs = e->fs;
-    if (!(minHz > 0.0) || !(maxHz > minHz) || !(fs > 0.0)) return 0;
-
-    const int n = spectrum_size(fs);
-    if (e->windowSize != n) {
-        for (int i = 0; i < n; i++) {
-            e->window[i] = 0.5 - 0.5 * cos(2.0 * M_PI * i / n);   /* periodic Hann */
-        }
-        e->windowSize = n;
-    }
-
-    /* Copy the newest n samples out of the ring and window them. */
-    const unsigned pos = atomic_load_explicit(&e->scopePos, memory_order_acquire);
+static void spectrum_pass(EQEngine *e, int which, unsigned pos, int n,
+                          double fs, double minHz, double ratio, float *outDB, int points,
+                          int bass) {
+    /* Both passes end at the same sample and share a periodic Hann table. */
+    const int stride = e->windowSize / n;
     const unsigned start = pos - (unsigned)n;
     const unsigned mask = EQ_SCOPE_SIZE - 1;
     for (int i = 0; i < n; i++) {
-        e->fftRe[i] = (double)e->scope[which][(start + (unsigned)i) & mask] * e->window[i];
+        e->fftRe[i] = (double)e->scope[which][(start + (unsigned)i) & mask] * e->window[i * stride];
         e->fftIm[i] = 0.0;
     }
     fft_inplace(e->fftRe, e->fftIm, n, e->cosTable, e->sinTable);
@@ -500,11 +488,12 @@ int eq_spectrum(EQEngine *e, int post, double minHz, double maxHz, float *outDB,
     const double scale = 2.0 / (n * 0.5);
     const double binHz = fs / n;
     const int lastBin = n / 2 - 1;
-    const double ratio = pow(maxHz / minHz, 1.0 / (points > 1 ? points - 1 : 1));
     const double halfStep = sqrt(ratio);
 
     for (int p = 0; p < points; p++) {
         const double center = minHz * pow(ratio, p);
+        if (bass && center >= 400.0) break;
+        if (!bass && center <= 180.0) continue;
         const double lo = center / halfStep, hi = center * halfStep;
         int kLo = (int)ceil(lo / binHz), kHi = (int)floor(hi / binHz);
         if (kLo < 1) kLo = 1;
@@ -529,8 +518,33 @@ int eq_spectrum(EQEngine *e, int post, double minHz, double maxHz, float *outDB,
         }
         double db = 20.0 * log10(amp * scale + 1e-12);
         if (!isfinite(db) || db < -120.0) db = -120.0;
+        if (!bass && center < 400.0) {
+            /* Crossfade in power, so a transient in one window stays visible. */
+            const double t = (center - 180.0) / 220.0;
+            db = 10.0 * log10((1.0 - t) * pow(10.0, outDB[p] / 10.0) + t * pow(10.0, db / 10.0));
+        }
         outDB[p] = (float)db;
     }
+}
+
+int eq_spectrum(EQEngine *e, int post, double minHz, double maxHz, float *outDB, int points) {
+    if (!e || !outDB || points <= 0) return 0;
+    const int which = post ? 1 : 0;
+    const double fs = e->fs;
+    if (!(minHz > 0.0) || !(maxHz > minHz) || !(fs > 0.0)) return 0;
+
+    const int n = spectrum_size(fs);
+    if (e->windowSize != n) {
+        for (int i = 0; i < n; i++) {
+            e->window[i] = 0.5 - 0.5 * cos(2.0 * M_PI * i / n);   /* periodic Hann */
+        }
+        e->windowSize = n;
+    }
+
+    const double ratio = pow(maxHz / minHz, 1.0 / (points > 1 ? points - 1 : 1));
+    const unsigned pos = atomic_load_explicit(&e->scopePos, memory_order_acquire);
+    if (minHz < 400.0) spectrum_pass(e, which, pos, n, fs, minHz, ratio, outDB, points, 1);
+    if (maxHz >= 180.0) spectrum_pass(e, which, pos, n / 4, fs, minHz, ratio, outDB, points, 0);
     return 1;
 }
 

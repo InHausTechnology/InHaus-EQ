@@ -10,6 +10,7 @@ import Foundation
 
 struct SampleRateMenu: View {
     let audio: AudioController
+    var sidebar = false
 
     /// Always listed, so you can see the full range even when this output can't do it all.
     static let standardRates: [Double] = [44100, 48000, 88200, 96000, 176400, 192000]
@@ -19,7 +20,7 @@ struct SampleRateMenu: View {
         let current = audio.sampleRate
         let rates = Self.rates(supported: supported, current: current)
 
-        Menu {
+        let menu = Menu {
             ForEach(rates, id: \.self) { rate in
                 Toggle(Self.formatRate(rate), isOn: Binding(
                     get: { rate == current },
@@ -32,10 +33,30 @@ struct SampleRateMenu: View {
                 Text("Grayed out: not supported by \(audio.outputName)")
             }
         } label: {
-            Text(current > 0 ? Self.formatRate(current) : "–")
-                .monospacedDigit()
+            let value = Text(current > 0 ? Self.formatRate(current) : "–").monospacedDigit()
+            if sidebar {
+                HStack {
+                    value.font(.body.weight(.medium))
+                    Spacer()
+                    Image(systemName: "chevron.down").font(.caption)
+                }
+                .padding(.horizontal, 11)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.secondary.opacity(0.26)))
+                .contentShape(Rectangle())
+            } else {
+                value
+            }
         }
-        .fixedSize()
+        Group {
+            if sidebar {
+                menu.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
+                    .controlSize(.regular).accessibilityLabel("Sample Rate")
+            } else {
+                menu.fixedSize()
+            }
+        }
         .disabled(!audio.isRunning || audio.matchMusic)
         .help("The output's sample rate, the same setting as Audio MIDI Setup")
     }
@@ -55,22 +76,38 @@ struct SampleRateMenu: View {
 
 struct SampleRateControls: View {
     @Bindable var audio: AudioController
+    var sidebar = false
+
+    var actionWidth: CGFloat?
 
     var body: some View {
+        let row = actionWidth == nil
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 16))
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Sample rate")
-                Spacer()
-                SampleRateMenu(audio: audio)
+            if sidebar { Text("Sample Rate").font(.headline) }
+            row {
+                if sidebar {
+                    SampleRateMenu(audio: audio, sidebar: true)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, actionWidth == nil ? 6 : 0)
+                } else {
+                    HStack {
+                        Text("Sample Rate")
+                        Spacer()
+                        SampleRateMenu(audio: audio)
+                    }
+                }
+                HStack {
+                    Text("Match Apple Music")
+                    Spacer()
+                    Toggle("Match Apple Music", isOn: $audio.matchMusic)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                }
+                .frame(width: actionWidth)
+                .help("Follow Apple Music. Rate changes may briefly interrupt audio.")
             }
-            HStack {
-                Text("Match Apple Music")
-                Spacer()
-                Toggle("Match Apple Music", isOn: $audio.matchMusic)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-            }
-            .help("Follow Apple Music. Rate changes may briefly interrupt audio.")
             if audio.matchMusic {
                 Text(audio.musicStatus)
                     .font(.caption)

@@ -14,62 +14,124 @@ struct EQWindowView: View {
     @Bindable var model: EQModel
     let audio: AudioController
     let catalog: AutoEQCatalog
-    let analyzer: SpectrumAnalyzer
+    @Bindable var analyzer: SpectrumAnalyzer
+    @Environment(\.colorScheme) private var scheme
+    @State private var activeBand: Int?
+    @State private var importUID = ""
     @State private var importing = false
     @State private var confirmingReset = false
     @State private var importError: String?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        let chain = model.chain()
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                header
-                if audio.needsPermission {
-                    PermissionBanner()
-                }
-                ResponseCurveView(bands: chain.bands, preampDB: chain.preampDB,
-                                  sampleRate: audio.sampleRate, height: 200,
-                                  analyzer: analyzer)
-                faders
-                Divider()
-                preampRow
-                HStack {
-                    Toggle("Auto Headroom", isOn: $model.autoHeadroom)
-                        .help("Lower the preamp when EQ boosts would exceed full scale. Applies to all outputs and leaves volume controls unchanged.")
-                    Spacer()
-                    if model.autoHeadroom && !model.bypass {
-                        Text(String(format: "Effective preamp %+.1f dB", model.effectivePreampDB))
-                            .font(.callout.monospacedDigit())
-                            .foregroundStyle(.secondary)
+        let style = StudioStyle(scheme: scheme)
+        GeometryReader { window in
+            let layout = EQWindowLayout(viewport: window.size)
+            ScrollView {
+                layout {
+                    VStack(alignment: .leading, spacing: 10) {
+                        header
+                        if audio.needsPermission { PermissionBanner() }
+                        if let error = audio.lastError { Text(error).foregroundStyle(.red) }
                     }
+                    plotAndFaders(compact: layout.compact)
+                    preampControls
+                    controls(compact: layout.compact, style: style)
                 }
-                Divider()
-                AppVolumeList(manager: audio.appVolume, includePaused: true)
-                Divider()
-                SampleRateControls(audio: audio)
-                headphoneRow
+                .frame(width: window.size.width)
             }
-            .padding(20)
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .frame(minWidth: 680, minHeight: 540, alignment: .top)
+        .padding(8)
+        .frame(minWidth: 480, minHeight: 500)
+        .background(style.sheet)
+        .tint(style.blue)
     }
 
-    // MARK: - Sections
+    private func plotAndFaders(compact: Bool) -> some View {
+        let chain = model.chain()
+        return GeometryReader { area in
+            let sizes = EQWindowLayout.plotSizes(height: area.size.height)
+            VStack(spacing: 10) {
+                ResponseCurveView(bands: model.bypass ? [] : chain.bands,
+                                  preampDB: model.bypass ? 0 : chain.preampDB,
+                                  sampleRate: audio.sampleRate, height: sizes.plot,
+                                  analyzer: analyzer, activeBand: activeBand)
+                    .opacity(model.bypass ? 0.45 : 1)
+                faders(height: sizes.track, compact: compact)
+            }
+        }
+    }
+
+    private var preampControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            HStack(spacing: 16) {
+                preampRow
+                Toggle("Auto Headroom", isOn: $model.autoHeadroom)
+                    .toggleStyle(.switch).fixedSize()
+                    .help("Lower the preamp automatically to prevent clipping.")
+            }
+            Text(String(format: "Effective preamp %+.1f dB", model.effectivePreampDB))
+                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+
+    private var output: some View {
+        HStack {
+            OutputBadge(kind: audio.isRunning ? audio.outputKind : .other)
+            VStack(alignment: .leading) {
+                Text(audio.isRunning ? audio.outputName : "Not running")
+                    .font(.headline).lineLimit(2)
+                if audio.isRunning {
+                    let rate = SampleRateMenu.formatRate(audio.sampleRate)
+                    let link = audio.outputKind.connection
+                    Text(link.isEmpty ? rate : rate + "  ·  " + link)
+                        .font(.callout).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
+        }
+    }
+
+    private func controls(compact: Bool, style: StudioStyle) -> some View {
+        let actionWidth: CGFloat? = compact ? 168 : nil
+        return VStack(alignment: .leading, spacing: compact ? 8 : 16) {
+            HStack {
+                output
+                if compact {
+                    Spacer()
+                    StudioSettings(analyzer: analyzer, expanded: true)
+                }
+            }
+            Divider()
+            headphoneRow(actionWidth: actionWidth)
+            Divider()
+            SampleRateControls(audio: audio, sidebar: true, actionWidth: actionWidth)
+            Divider()
+            AppVolumeList(manager: audio.appVolume, includePaused: true)
+            if !compact {
+                Spacer(minLength: 0)
+                StudioSettings(analyzer: analyzer, expanded: true)
+            }
+        }
+        .padding(compact ? 12 : 16)
+        .padding(.top, compact ? 0 : 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(style.sidebar, in: RoundedRectangle(cornerRadius: 18))
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: compact)
+    }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("InHaus EQ")
                     .font(.title2.weight(.semibold))
-                Text(audio.needsPermission ? "Needs permission to hear system audio"
-                     : (audio.isRunning ? audio.outputName : (audio.lastError ?? "Not running")))
-                    .font(.callout)
-                    .foregroundStyle(audio.lastError == nil ? Color.secondary : Color.red)
-                    .lineLimit(2)
+                Text(model.headphone.map { $0.name + (model.isAdjusted ? "  /  Custom" : "  /  Reference") } ?? "No headphone profile")
+                    .foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Toggle("EQ on", isOn: Binding(get: { !model.bypass }, set: { model.bypass = !$0 }))
-                .toggleStyle(.switch)
             Button("Reset") { confirmingReset = true }
                 .help("Restore audio defaults")
                 .alert("Reset audio settings?", isPresented: $confirmingReset) {
@@ -81,40 +143,46 @@ struct EQWindowView: View {
                 } message: {
                     Text("Restore to original settings. Saved imports and other output profiles stay intact.")
                 }
+            Toggle("EQ", isOn: Binding(get: { !model.bypass }, set: { model.bypass = !$0 }))
+                .toggleStyle(.switch).fixedSize()
         }
+        .frame(height: 42)
     }
 
-    private var faders: some View {
+    private func faders(height: CGFloat, compact: Bool) -> some View {
         let correction = model.correctionAtBands()
-        return VStack(alignment: .leading, spacing: 8) {
-            if let profile = model.headphone {
-                Text(model.isAdjusted
-                     ? "Custom, based on the \(profile.name) correction. Reset goes back to it."
-                     : "Sliders start at the \(profile.name) correction. Move any of them to fine-tune it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        return HStack(spacing: 0) {
+            VStack {
+                Text("Hz")
+                Spacer()
+                Text("dB")
             }
+            .font(.caption).foregroundStyle(.secondary).frame(height: height + 40)
             HStack(alignment: .top, spacing: 0) {
                 ForEach(EQModel.frequencies.indices, id: \.self) { i in
                     let shown = correction[i] + model.gains[i]
                     VStack(spacing: 6) {
-                        BandReadout(value: sliderBinding(i, base: correction[i]), label: EQModel.labels[i])
-                            .id("\(model.deviceName)-\(correction[i])")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(abs(shown) < 0.05 ? Color.secondary : Color.primary)
-                        VerticalFader(value: sliderBinding(i, base: correction[i]), range: EQModel.gainRange,
-                                      label: "\(EQModel.labels[i]) hertz")
-                            .id(model.profileRevision)
                         Text(EQModel.labels[i])
                             .font(.caption.weight(.medium))
                             .onTapGesture(count: 2) { model.gains[i] = 0 }
                             .help(model.headphone == nil
                                   ? "Double-click to reset this band"
                                   : "Double-click to put this band back to the correction")
+                        VerticalFader(value: sliderBinding(i, base: correction[i]), range: EQModel.gainRange,
+                                      step: 0.1, label: "\(EQModel.labels[i]) hertz")
+                            .frame(height: height)
+                            .id(model.profileRevision)
+                        BandReadout(width: compact ? 40 : 48, value: sliderBinding(i, base: correction[i]), label: EQModel.labels[i])
+                            .id("\(model.deviceName)-\(correction[i])")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(abs(shown) < 0.05 ? Color.secondary : Color.primary)
                     }
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(StudioStyle(scheme: scheme).blue.opacity(activeBand == i ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 12))
+                    .onHover { inside in
+                        if inside { activeBand = i } else if activeBand == i { activeBand = nil }
+                    }
                 }
             }
         }
@@ -149,33 +217,33 @@ struct EQWindowView: View {
               : "Starts at the headphone profile's preamp. Turn it down if boosts start to distort")
     }
 
-    private var headphoneRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "headphones")
-                    .foregroundStyle(.secondary)
-                if let profile = model.headphone {
-                    Text(model.headphoneTitle ?? profile.name)
-                        .fontWeight(.medium)
-                    if model.isAdjusted {
-                        Text("based on \(profile.name)")
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                } else {
-                    Text("No headphone profile")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                if model.headphone != nil {
-                    Button("Clear") { model.headphone = nil }
-                }
-                Button("From File…") { importing = true }
-                    .help("Load a ParametricEQ.txt you already have (EqualizerAPO format)")
+    private func headphoneRow(actionWidth: CGFloat?) -> some View {
+        let row = actionWidth == nil
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("Headphones").font(.headline)
+            row {
+                StudioProfile(model: model, catalog: catalog)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: model.profileRevision) { importError = nil }
+                Button("Import from File…") { importUID = model.deviceUID; importing = true }
+                    .disabled(model.deviceUID.isEmpty || catalog.libraryError != nil)
+                    .buttonStyle(.borderless)
+                    .frame(width: actionWidth, height: actionWidth == nil ? nil : 49, alignment: .leading)
+                    .padding(.top, actionWidth == nil ? 4 : 0)
             }
-            HeadphonePicker(model: model, catalog: catalog, showHeader: false)
-                .onChange(of: model.profileRevision) { importError = nil }
+            if !catalog.unassigned.isEmpty {
+                Menu("Assign older import…") {
+                    ForEach(catalog.unassigned, id: \.name) { profile in
+                        Button(profile.name) {
+                            do { model.headphone = try catalog.saveImport(profile, for: model.deviceUID) }
+                            catch { importError = error.localizedDescription }
+                        }
+                    }
+                }
+                .disabled(model.deviceUID.isEmpty)
+            }
             if let importError {
                 Text(importError)
                     .font(.caption)
@@ -211,7 +279,11 @@ struct EQWindowView: View {
             do {
                 let text = try String(contentsOf: url, encoding: .utf8)
                 let profile = try AutoEQParser.parse(text, name: Self.profileName(from: url))
-                model.headphone = try catalog.saveImport(profile)
+                guard model.deviceUID == importUID else {
+                    importError = "Output changed. Import again for the current output."
+                    return
+                }
+                model.headphone = try catalog.saveImport(profile, for: importUID)
                 importError = nil
             } catch {
                 importError = "Couldn't import \(url.lastPathComponent): \(error.localizedDescription)"
@@ -250,7 +322,7 @@ struct VerticalFader: View {
     @Environment(\.isEnabled) private var enabled
 
     private static let pad: CGFloat = 8          // room for the thumb at the ends
-    private static let thumbSize: CGFloat = 16
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         GeometryReader { geo in
@@ -263,22 +335,21 @@ struct VerticalFader: View {
             ZStack(alignment: .top) {
                 Capsule()
                     .fill(Color.secondary.opacity(0.2))
-                    .frame(width: 4, height: track)
+                    .frame(width: 5, height: track)
                     .offset(y: Self.pad)
                 Capsule()
-                    .fill(Color.accentColor)
-                    .frame(width: 4, height: abs(thumbY - zeroY))
+                    .fill(StudioStyle(scheme: scheme).blue)
+                    .frame(width: 5, height: abs(thumbY - zeroY))
                     .offset(y: min(thumbY, zeroY))
                 Rectangle()
                     .fill(Color.secondary.opacity(0.5))
                     .frame(width: 12, height: 1)
                     .offset(y: zeroY)
-                Circle()
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 2))
-                    .frame(width: Self.thumbSize, height: Self.thumbSize)
-                    .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
-                    .offset(y: thumbY - Self.thumbSize / 2)
+                Capsule()
+                    .fill(hovered || focused ? StudioStyle(scheme: scheme).blue : Color.white)
+                    .frame(width: 23, height: 13)
+                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                    .offset(y: thumbY - 6.5)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .top)
             .contentShape(Rectangle())
@@ -292,7 +363,7 @@ struct VerticalFader: View {
                     }
             )
         }
-        .frame(width: 28, height: 170)
+        .frame(width: 28)
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
@@ -343,6 +414,7 @@ struct VerticalFader: View {
 }
 
 private struct BandReadout: View {
+    let width: CGFloat
     @Binding var value: Float
     let label: String
     @State private var draft = ""
@@ -387,8 +459,36 @@ private struct BandReadout: View {
                 .buttonStyle(.plain)
             }
         }
-        .frame(width: 48)
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .frame(width: width)
         .accessibilityLabel("\(label) hertz gain in decibels")
         .help("Enter −12 to +12 dB. Return applies, Escape cancels.")
+    }
+}
+
+private struct OutputBadge: View {
+    let kind: OutputKind
+
+    private var icon: Image {
+        switch kind {
+        case .computer: Image("OutputMac")
+        case .bluetooth: Image("OutputAirPods")
+        case .wired, .usbHeadset: Image("OutputWired")
+        case .usbDAC: Image("OutputDAC")
+        case .display: Image("OutputHDMI")
+        case .airPlay: Image("OutputAirPlay")
+        case .bluetoothSpeaker, .usbSpeaker: Image(systemName: "hifispeaker.2")
+        case .virtual: Image(systemName: "waveform")
+        case .other: Image(systemName: "speaker.wave.2")
+        }
+    }
+
+    var body: some View {
+        icon.resizable().scaledToFit()
+            .frame(width: 28, height: 28)
+            .foregroundStyle(StudioStyle(scheme: .light).blue)
+            .frame(width: 40, height: 40)
+            .background(StudioStyle(scheme: .light).plot, in: RoundedRectangle(cornerRadius: 11))
+            .accessibilityHidden(true)
     }
 }

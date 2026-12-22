@@ -47,7 +47,8 @@ struct InHausEQApp: App {
         Window("InHaus EQ", id: "eq") {
             EQWindowView(model: model, audio: audio, catalog: catalog, analyzer: analyzer)
         }
-        .defaultSize(width: 760, height: 720)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 946, height: 610)
         .windowResizability(.contentMinSize)
     }
 }

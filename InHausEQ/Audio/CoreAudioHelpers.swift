@@ -122,6 +122,16 @@ enum CA {
         try? read(id, kAudioDevicePropertyTransportType, initial: UInt32(0))
     }
 
+    static func outputKind(_ id: AudioDeviceID, name: String) -> OutputKind {
+        let scope = kAudioObjectPropertyScopeOutput
+        let source = try? read(id, kAudioDevicePropertyDataSource, scope: scope, initial: UInt32(0))
+        let streams = readIDList(id, kAudioDevicePropertyStreams, scope: scope)
+        let headphones = source == kAudioStreamTerminalTypeHeadphones || streams.contains { stream in
+            (try? read(stream, kAudioStreamPropertyTerminalType, initial: UInt32(0))) == kAudioStreamTerminalTypeHeadphones
+        }
+        return OutputKind.classify(transport: transportType(id), name: name, headphones: headphones)
+    }
+
     static func isBluetooth(_ id: AudioDeviceID) -> Bool {
         let type = transportType(id)
         return type == kAudioDeviceTransportTypeBluetooth || type == kAudioDeviceTransportTypeBluetoothLE
@@ -225,8 +235,9 @@ enum CA {
 
     /// Reads a variable-length list of object IDs. Empty on failure.
     private static func readIDList(_ object: AudioObjectID,
-                                   _ selector: AudioObjectPropertySelector) -> [AudioObjectID] {
-        var address = makeAddress(selector)
+                                   _ selector: AudioObjectPropertySelector,
+                                   scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+        var address = makeAddress(selector, scope)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(object, &address, 0, nil, &size) == noErr, size > 0 else { return [] }
         let stride = MemoryLayout<AudioObjectID>.stride
@@ -237,5 +248,42 @@ enum CA {
         }
         guard err == noErr else { return [] }
         return Array(ids.prefix(Int(size) / stride))
+    }
+}
+
+enum OutputKind {
+    case computer, wired, bluetooth, bluetoothSpeaker, usbDAC, usbHeadset, usbSpeaker
+    case display, airPlay, virtual, other
+
+    static func classify(transport: UInt32?, name: String, headphones: Bool) -> Self {
+        let label = name.lowercased()
+        let headset = headphones || ["headphone", "headset", "earphone", "earbud", "airpods"].contains(where: label.contains)
+        let speaker = ["speaker", "soundbar", "homepod"].contains(where: label.contains)
+        switch transport {
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE:
+            return speaker && !headset ? .bluetoothSpeaker : .bluetooth
+        case kAudioDeviceTransportTypeUSB:
+            if label.contains("fiio") || label.contains("dac") { return .usbDAC }
+            if headset { return .usbHeadset }
+            return speaker ? .usbSpeaker : .usbDAC
+        case kAudioDeviceTransportTypeBuiltIn: return headset ? .wired : .computer
+        case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return .display
+        case kAudioDeviceTransportTypeAirPlay: return .airPlay
+        case kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAggregate: return .virtual
+        default: return headset ? .wired : .other
+        }
+    }
+
+    var connection: String {
+        switch self {
+        case .computer: "Built-in"
+        case .wired: "Wired"
+        case .bluetooth, .bluetoothSpeaker: "Bluetooth"
+        case .usbDAC, .usbHeadset, .usbSpeaker: "USB"
+        case .display: "Display"
+        case .airPlay: "AirPlay"
+        case .virtual: "Virtual"
+        case .other: ""
+        }
     }
 }

@@ -56,7 +56,18 @@ final class AutoEQCatalog {
     private static let refreshAge: TimeInterval = 7 * 24 * 3600
 
     private let importsURL: URL
-    private var imports: [HeadphoneProfile] = []
+    private struct Library: Codable {
+        var outputs: [String: [HeadphoneProfile]] = [:]
+        var unassigned: [HeadphoneProfile] = []
+    }
+    private var library = Library()
+    private(set) var libraryError: String?
+    var unassigned: [HeadphoneProfile] { library.unassigned }
+
+    func imports(for uid: String) -> [HeadphoneProfile] {
+        library.outputs[uid] ?? []
+    }
+
     private let cacheURL: URL
     private let log = Logger(subsystem: "com.inhausrepair.eq", category: "AutoEQCatalog")
 
@@ -66,29 +77,57 @@ final class AutoEQCatalog {
         let folder = directory ?? base.appendingPathComponent("InHausEQ", isDirectory: true)
         cacheURL = folder.appendingPathComponent("autoeq-index.md")
         importsURL = folder.appendingPathComponent("imported-headphones.json")
-        if let saved = try? readImports() { imports = saved }
+        guard FileManager.default.fileExists(atPath: importsURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: importsURL)
+            let decoder = JSONDecoder()
+            if let saved = try? decoder.decode(Library.self, from: data) {
+                library = saved
+                return
+            }
+            // Old files had no device IDs. Only infer ownership from an exact saved match.
+            let old = try decoder.decode([HeadphoneProfile].self, from: data)
+            let settings = folder.appendingPathComponent("profiles.json")
+            let devices = (try? decoder.decode([String: DeviceProfile].self, from: Data(contentsOf: settings))) ?? [:]
+            for profile in old {
+                let matches = devices.filter { $0.value.headphone == profile }
+                if matches.isEmpty { library.unassigned.append(profile) }
+                for uid in matches.keys { library.outputs[uid, default: []].append(profile) }
+            }
+            try persist(library)
+        } catch {
+            libraryError = "Couldn’t open imported profiles. \(error.localizedDescription)"
+        }
     }
 
-    private func readImports() throws -> [HeadphoneProfile] {
-        guard FileManager.default.fileExists(atPath: importsURL.path) else { return [] }
-        return try JSONDecoder().decode([HeadphoneProfile].self, from: Data(contentsOf: importsURL))
+    private func persist(_ next: Library) throws {
+        guard libraryError == nil else { throw CocoaError(.fileReadCorruptFile) }
+        try FileManager.default.createDirectory(at: importsURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try JSONEncoder().encode(next).write(to: importsURL, options: .atomic)
+        library = next
     }
 
-    /// Keep distinct files with the same name, but avoid duplicate imports.
-    func saveImport(_ profile: HeadphoneProfile) throws -> HeadphoneProfile {
-        var saved = try readImports()
+    func deleteImport(_ profile: HeadphoneProfile, for uid: String) throws {
+        var next = library
+        next.outputs[uid]?.removeAll { $0 == profile }
+        try persist(next)
+    }
+
+    func saveImport(_ profile: HeadphoneProfile, for uid: String) throws -> HeadphoneProfile {
+        guard !uid.isEmpty else { throw CocoaError(.fileWriteUnknown) }
+        var next = library
+        next.unassigned.removeAll { $0 == profile }
+        let saved = imports(for: uid)
         var candidate = profile
         var suffix = 2
         while let existing = saved.first(where: { $0.name == candidate.name }) {
-            if existing == candidate { return existing }
+            if existing == candidate { try persist(next); return existing }
             candidate.name = "\(profile.name) (\(suffix))"
             suffix += 1
         }
-        saved.append(candidate)
-        try FileManager.default.createDirectory(at: importsURL.deletingLastPathComponent(),
-                                                withIntermediateDirectories: true)
-        try JSONEncoder().encode(saved).write(to: importsURL, options: .atomic)
-        imports = saved
+        next.outputs[uid, default: []].append(candidate)
+        try persist(next)
         return candidate
     }
 
@@ -145,24 +184,15 @@ final class AutoEQCatalog {
             words.allSatisfy { entry.searchKey.contains($0) }
                 || (squashed.count >= 3 && entry.compactKey.contains(squashed))
         }
-        let local = imports.reversed().map {
-            AutoEQEntry(name: $0.name, source: "Imported", rig: nil, path: "local:" + $0.name)
-        }.filter { matches($0) || "imported".hasPrefix(query.lowercased()) }
         let sorted = entries.filter { matches($0) }.sorted { a, b in
             if a.searchKey != b.searchKey { return a.searchKey < b.searchKey }
             return Self.rank(a.source) < Self.rank(b.source)
         }
-        return Array((local + sorted).prefix(limit))
+        return Array(sorted.prefix(limit))
     }
 
     /// Downloads one model's ParametricEQ.txt and parses it.
     func fetchProfile(_ entry: AutoEQEntry) async throws -> HeadphoneProfile {
-        if entry.path.hasPrefix("local:") {
-            guard let profile = imports.first(where: { $0.name == entry.name }) else {
-                throw CocoaError(.fileNoSuchFile)
-            }
-            return profile
-        }
         guard let url = entry.profileURL else { throw URLError(.badURL) }
         let (data, response) = try await URLSession.shared.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200,

@@ -53,12 +53,11 @@ int    eq_selftest(void);
 
 /* ---- Spectrum analyzer (UI thread) ---- */
 
-#define EQ_SPECTRUM_FFT     4096    /* FFT size at 44.1 / 48 kHz */
-#define EQ_SPECTRUM_FFT_MAX 16384   /* at 176.4 / 192 kHz and up */
+#define EQ_SPECTRUM_FFT     8192    /* bass FFT at 44.1 / 48 kHz */
+#define EQ_SPECTRUM_FFT_MAX 32768   /* at 176.4 / 192 kHz and up */
 
-/* Level of the most recent ~85 ms of audio (mono mix of L and R), measured in `points`
-   log-spaced bands from minHz to maxHz. The FFT grows with the sample rate (4096 at 48k,
-   8192 at 96k, 16384 at 192k) so the bass detail is the same at every rate.
+/* Mono mix of L and R in log-spaced bands. At 48/96/192 kHz the bass
+   uses ~171 ms of history, the upper bands ~43 ms, blended across 180–400 Hz.
    Results are dBFS: a full-scale sine reads about 0 dB, silence -120.
    post = 1: after the EQ and volume (what you hear); post = 0: before the EQ.
    Returns 1 on success. */

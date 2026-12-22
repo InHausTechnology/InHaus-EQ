@@ -49,9 +49,7 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 96, height: 96)
+            StudioLogo(size: 96)
 
             VStack(spacing: 4) {
                 Text("Welcome to InHaus EQ")

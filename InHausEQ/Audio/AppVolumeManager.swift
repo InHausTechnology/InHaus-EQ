@@ -265,6 +265,7 @@ final class AppVolumeManager {
         guard let pid = CA.pid(ofProcess: object), pid > 0, pid != getpid(),
               let app = owningApp(of: pid, running: running),
               let bundleID = app.bundleIdentifier,
+              !ProcessWatcher.isSystemBundle(bundleID),
               bundleID != Bundle.main.bundleIdentifier else { return skip }
         return Identity(key: bundleID, name: app.localizedName ?? bundleID, icon: app.icon)
     }

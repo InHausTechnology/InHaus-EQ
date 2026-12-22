@@ -1,6 +1,6 @@
 {
   "fill": {
-    "automatic-gradient": "extended-srgb:0.10196,0.12157,0.14902,1.00000"
+    "automatic-gradient": "extended-srgb:0.03529,0.26667,0.81569,1.00000"
   },
   "groups": [
     {
@@ -8,9 +8,9 @@
         {
           "fill": "none",
           "image-name": "InHausEQ.png",
-          "name": "InHausEQ",
+          "name": "InHaus EQ House",
           "position": {
-            "scale": 1,
+            "scale": 1.245,
             "translation-in-points": [
               0,
               0
