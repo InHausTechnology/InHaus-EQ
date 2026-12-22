@@ -6,17 +6,26 @@
 //
 
 import Foundation
+import Observation
 import ServiceManagement
 
-enum LaunchAtLogin {
-    static var isEnabled: Bool {
-        SMAppService.mainApp.status == .enabled
+@MainActor
+@Observable
+final class LaunchAtLogin {
+    static let shared = LaunchAtLogin()
+    private(set) var isEnabled = SMAppService.mainApp.status == .enabled
+
+    private init() {}
+
+    func refresh() {
+        isEnabled = SMAppService.mainApp.status == .enabled
     }
 
     /// Turns it on or off. Returns an error message, or nil if it worked.
     @discardableResult
     static func set(_ on: Bool) -> String? {
-        guard on != isEnabled else { return nil }
+        defer { shared.refresh() }
+        guard on != (SMAppService.mainApp.status == .enabled) else { return nil }
         do {
             if on {
                 try SMAppService.mainApp.register()

@@ -1,4 +1,11 @@
-# Audio quality checks
+# InHaus EQ checks
+
+Run `bash Tests/run.sh` from the repository root on macOS with Xcode selected.
+It checks the DSP, spectrum, compact and wide layouts, headphone imports, process
+routing and stereo callback bounds. It uses temporary data and synthetic audio.
+Real output switching, calls, and Apple Music matching still need a live device test.
+
+## Audio quality checks
 
 Run from the repository root on macOS.
 

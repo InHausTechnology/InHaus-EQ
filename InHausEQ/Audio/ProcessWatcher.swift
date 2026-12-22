@@ -12,7 +12,7 @@ import CoreAudio
 
 @MainActor
 final class ProcessWatcher {
-    /// Every tick: all audio process objects, and the ones playing right now.
+    /// Only processes eligible for the mixer. Calls must bypass per-app taps too.
     var onTick: ((_ all: Set<AudioObjectID>, _ playing: Set<AudioObjectID>) -> Void)?
     /// Only when something relevant changed: processes that just started playing,
     /// and every process currently on a voice or video call.
@@ -64,18 +64,18 @@ final class ProcessWatcher {
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor in
                 guard let self, self.loop != nil else { return }
-                if Set(CA.processObjects()) != self.all { self.tick() }
+                if Set(CA.processObjects()) != self.all { self.refresh() }
             }
         }
         if AudioObjectAddPropertyListenerBlock(CA.system, &address, .main, block) == noErr {
             listener = block
         }
-        tick()   // first reading right away, so callers can use `inCall` immediately
+        refresh()   // first reading right away, so callers can use `inCall` immediately
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 if Task.isCancelled { break }
-                self?.tick()
+                self?.refresh()
             }
         }
     }
@@ -89,11 +89,9 @@ final class ProcessWatcher {
         loop = nil
     }
 
-    private func tick() {
+    func refresh() {
         let current = CA.processObjects()
         let excluded = Set(current.filter { Self.isSystemSound($0) })
-        let exclusionsChanged = excluded != systemSounds
-        systemSounds = excluded
         var nowPlaying = Set<AudioObjectID>()
         var nowInCall = Set<AudioObjectID>()
         for process in current where !excluded.contains(process) && CA.isRunningOutput(process) {
@@ -101,14 +99,22 @@ final class ProcessWatcher {
             if CA.isRunningInput(process) { nowInCall.insert(process) }
         }
 
+        update(current: Set(current), excluded: excluded, nowPlaying: nowPlaying, nowInCall: nowInCall)
+    }
+
+    func update(current: Set<AudioObjectID>, excluded: Set<AudioObjectID>,
+                nowPlaying: Set<AudioObjectID>, nowInCall: Set<AudioObjectID>) {
+        let exclusionsChanged = excluded != systemSounds
+        systemSounds = excluded
         let newlyPlaying = firstTick ? Set<AudioObjectID>() : nowPlaying.subtracting(playing)
         let callsChanged = nowInCall != inCall
-        all = Set(current)
+        all = current
         playing = nowPlaying
         inCall = nowInCall
         firstTick = false
 
-        onTick?(all.subtracting(excluded), nowPlaying)
+        let eligible = all.subtracting(excluded).subtracting(nowInCall)
+        onTick?(eligible, nowPlaying.intersection(eligible))
         if !newlyPlaying.isEmpty || callsChanged || exclusionsChanged {
             onChange?(newlyPlaying, nowInCall)
         }

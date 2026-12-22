@@ -116,8 +116,14 @@ final class AppVolumeManager {
         for (key, objects) in objectsByApp {
             if let existing = pipelines[key] {
                 if existing.objects != objects {   // e.g. a browser opened a new helper process
-                    existing.objects = objects
-                    try? existing.pipeline.updateTapProcesses(objects)
+                    do {
+                        try existing.pipeline.updateTapProcesses(objects)
+                        existing.objects = objects
+                    } catch {
+                        // Never leave a stale tap on a call or claim we cover a new process.
+                        stopPipeline(key)
+                        log.error("Could not update app tap: \(String(describing: error), privacy: .public)")
+                    }
                     exclusionsChanged = true
                 }
             } else if (percents[key] != nil || muted.contains(key)), (retryAfter[key] ?? .distantPast) < Date() {
@@ -142,16 +148,10 @@ final class AppVolumeManager {
         if newApps != apps { apps = newApps }
     }
 
-    /// Moves every per-app pipeline to a new output (or rebuilds them after sleep).
-    func setOutputDevice(_ device: AudioDeviceID, force: Bool = false) {
-        guard device != outputDevice || force else { return }
+    /// The next watcher refresh restores saved gains and mutes on this output.
+    func setOutputDevice(_ device: AudioDeviceID) {
         outputDevice = device
-        let current = pipelines
-        for key in current.keys { stopPipeline(key) }
-        for (key, entry) in current {
-            startPipeline(key, objects: entry.objects)
-        }
-        onExclusionsChanged?()
+        retryAfter.removeAll()
     }
 
     func applyEQ(bands: [EQBand], preampDB: Float) {

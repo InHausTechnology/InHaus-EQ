@@ -163,8 +163,8 @@ final class TapPipeline {
 
     /// Runs on Core Audio's real-time thread. No allocation, locks, logging or Swift
     /// collections in here: only pointer math and one call into the C engine.
-    private static func makeBlock(engine: OpaquePointer, nonInterleaved: Bool,
-                                  left: Int, right: Int) -> AudioDeviceIOBlock {
+    static func makeBlock(engine: OpaquePointer, nonInterleaved: Bool,
+                          left: Int, right: Int) -> AudioDeviceIOBlock {
         return { _, inInputData, _, outOutputData, _ in
             // a. Start from silence on every output channel.
             let outputs = UnsafeMutableAudioBufferListPointer(outOutputData)
@@ -204,7 +204,7 @@ final class TapPipeline {
             var outR: UnsafeMutablePointer<Float>?
             var lStride = 0
             var rStride = 0
-            var outFrames = 0
+            var outFrames = Int.max
             var firstChannel = 0
             for buffer in outputs {
                 let channels = Int(buffer.mNumberChannels)
@@ -213,11 +213,12 @@ final class TapPipeline {
                     if outL == nil && left >= firstChannel && left < firstChannel + channels {
                         outL = p + (left - firstChannel)
                         lStride = channels
-                        outFrames = Int(buffer.mDataByteSize) / (4 * channels)
+                        outFrames = min(outFrames, Int(buffer.mDataByteSize) / (4 * channels))
                     }
                     if outR == nil && right >= firstChannel && right < firstChannel + channels {
                         outR = p + (right - firstChannel)
                         rStride = channels
+                        outFrames = min(outFrames, Int(buffer.mDataByteSize) / (4 * channels))
                     }
                 }
                 firstChannel += channels

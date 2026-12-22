@@ -35,6 +35,12 @@ int main(void) {
         for (int j = 0; j < bins; j++) assert(isfinite(spectrum[j]));
         printf("%.0f Hz: bass valley %.1f dB, burst %.1f dBFS\n", fs, separation, spectrum[band(2000)]);
         assert(separation > 10 && spectrum[band(2000)] > -18);
+        eq_set_sample_rate(e, 48000);
+        assert(eq_scope_position(e) == 0);
+        for (int post = 0; post <= 1; ++post) {
+            assert(eq_spectrum(e, post, 20, 20000, spectrum, bins));
+            for (int j = 0; j < bins; ++j) assert(spectrum[j] == -120);
+        }
         eq_destroy(e);
     }
 }

@@ -38,7 +38,6 @@ final class AudioController {
     /// Called whenever audio starts on a different device than last time, including the
     /// very first start (oldUID is "" then). EQModel uses it to swap per-device settings.
     @ObservationIgnored var onOutputDeviceChanged: ((_ oldUID: String, _ newUID: String) -> Void)?
-    @ObservationIgnored private var announcedUID = ""
 
     /// The EQ engine. Lives as long as the app; never destroyed while a pipeline uses it.
     let engine: OpaquePointer
@@ -48,6 +47,7 @@ final class AudioController {
     @ObservationIgnored private var pipeline: TapPipeline?
     @ObservationIgnored private var outputDevice = AudioDeviceID(kAudioObjectUnknown)
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var awaitingPermission = false
     @ObservationIgnored private var ownProcess: AudioObjectID?
     @ObservationIgnored private var lastBands: [EQBand] = []
     @ObservationIgnored private var lastPreampDB: Float = 0
@@ -57,6 +57,7 @@ final class AudioController {
     private let watcher: ProcessWatcher
     @ObservationIgnored private var deviceListener: AudioObjectPropertyListenerBlock?
     @ObservationIgnored private var switchTask: Task<Void, Never>?
+    @ObservationIgnored private var forceSwitchPending = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var permissionTask: Task<Void, Never>?
     private let log = Logger(subsystem: "com.inhausrepair.eq", category: "AudioController")
@@ -102,14 +103,17 @@ final class AudioController {
     /// Builds the pipelines once macOS lets us hear system audio. Asks first if the user
     /// hasn't answered the prompt yet.
     private func startIfPermitted() {
+        needsPermission = false
         switch AudioPermission.status() {
         case .authorized:
             rebuild(on: nil)
         case .denied:
             permissionDenied()
         case .unknown:
+            awaitingPermission = true
             AudioPermission.request { [weak self] granted in
                 guard let self, self.started else { return }
+                self.awaitingPermission = false
                 if granted { self.rebuild(on: nil) } else { self.permissionDenied() }
             }
         }
@@ -117,7 +121,7 @@ final class AudioController {
 
     /// The panel calls this when it opens, in case permission was turned off meanwhile.
     func checkPermission() {
-        guard started, !needsPermission, AudioPermission.status() == .denied else { return }
+        guard started, !awaitingPermission, !needsPermission, AudioPermission.status() == .denied else { return }
         permissionDenied()
     }
 
@@ -125,10 +129,7 @@ final class AudioController {
         log.notice("System audio recording permission is off")
         needsPermission = true
         switchTask?.cancel()
-        pipeline?.stop()
-        pipeline = nil
-        appVolume.stopAll()
-        isRunning = false
+        stopPipelines()
         lastError = nil
         watchPermission()
     }
@@ -139,11 +140,11 @@ final class AudioController {
         permissionTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
-                guard let self, self.started else { return }
+                guard let self, self.started, !Task.isCancelled else { return }
                 if AudioPermission.status() == .authorized {
                     self.needsPermission = false
                     self.permissionTask = nil
-                    self.rebuild(on: nil, forceApps: true)
+                    self.rebuild(on: nil)
                     return
                 }
             }
@@ -153,6 +154,8 @@ final class AudioController {
     func stop() {
         guard started else { return }
         started = false
+        awaitingPermission = false
+        forceSwitchPending = false
         switchTask?.cancel()
         switchTask = nil
         permissionTask?.cancel()
@@ -166,6 +169,10 @@ final class AudioController {
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
+        stopPipelines()
+    }
+
+    private func stopPipelines() {
         appVolume.stopAll()
         removeSourceListener()
         removeRateListener()
@@ -297,14 +304,25 @@ final class AudioController {
         return list
     }
 
-    /// Tears down the current pipeline and builds a fresh one (default output when nil).
-    /// Per-app pipelines follow to the new device; `forceApps` rebuilds them even if the
-    /// device didn't change (after sleep).
-    private func rebuild(on device: AudioDeviceID?, forceApps: Bool = false) {
-        pipeline?.stop()
-        pipeline = nil
+    /// Restore gain, EQ and mute settings before the new output plays its first buffer.
+    private func rebuild(on device: AudioDeviceID?) {
+        stopPipelines()
         do {
             let target = try device ?? CA.defaultOutputDevice()
+            let uid = try CA.deviceUID(target)
+            guard !uid.isEmpty else { throw CoreAudioError.missingData }
+            outputDevice = target
+            refreshOutputIdentity()
+            sampleRate = try CA.nominalSampleRate(target)
+            availableSampleRates = CA.availableSampleRates(target)
+            if uid != outputUID {
+                let previous = outputUID
+                outputUID = uid
+                onOutputDeviceChanged?(previous, uid)
+            }
+            // Build the global exclusion list only after restoring per-app taps.
+            appVolume.setOutputDevice(target)
+            watcher.refresh()
             let description = CATapDescription(stereoGlobalTapButExcludeProcesses: excludeList)
             if #available(macOS 26.0, *) {
                 // Cover even the first sound before the process-list callback arrives.
@@ -314,23 +332,12 @@ final class AudioController {
                                    outputDevice: target, engine: engine)
             try next.start()
             pipeline = next
-            removeSourceListener()
-            outputDevice = target
-            refreshOutputIdentity()
             watchOutputSource()
-            outputUID = (try? CA.deviceUID(target)) ?? ""
             lastError = nil
             isRunning = true
-            sampleRate = (try? CA.nominalSampleRate(target)) ?? 0
-            availableSampleRates = CA.availableSampleRates(target)
             watchSampleRate(of: target)
-            appVolume.setOutputDevice(target, force: forceApps)
-            if outputUID != announcedUID {
-                let previous = announcedUID
-                announcedUID = outputUID
-                onOutputDeviceChanged?(previous, outputUID)
-            }
         } catch {
+            appVolume.stopAll()
             isRunning = false
             lastError = "Couldn't start audio: \(error)"
             log.error("Rebuild failed: \(String(describing: error), privacy: .public)")
@@ -380,24 +387,31 @@ final class AudioController {
 
     /// Debounced: a burst of change notifications produces one switch.
     private func scheduleSwitch(force: Bool, delay: Duration) {
+        // A default-device notification can follow a rate change on the same device.
+        forceSwitchPending = forceSwitchPending || force
         switchTask?.cancel()
         switchTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            if Task.isCancelled { return }
-            await self?.switchOutput(force: force)
+            guard let self, !Task.isCancelled else { return }
+            let pending = self.forceSwitchPending
+            self.forceSwitchPending = false
+            await self.switchOutput(force: pending)
         }
     }
 
     private func switchOutput(force: Bool) async {
-        guard started, !needsPermission, let newDevice = try? CA.defaultOutputDevice() else { return }
+        guard started, !needsPermission, !awaitingPermission else { return }
+        guard let newDevice = try? CA.defaultOutputDevice() else {
+            stopPipelines()
+            lastError = "No audio output available."
+            return
+        }
         if !force && newDevice == outputDevice && pipeline?.isRunning == true {
             refreshOutputIdentity()
             return
         }
 
-        pipeline?.stop()
-        pipeline = nil
-        isRunning = false
+        stopPipelines()
 
         // Bluetooth devices in particular take a moment to come up.
         for _ in 0..<30 where !CA.isAlive(newDevice) {
@@ -405,7 +419,7 @@ final class AudioController {
             if Task.isCancelled { return }
         }
 
-        rebuild(on: newDevice, forceApps: force)
+        rebuild(on: newDevice)
     }
 
     private func refreshOutputIdentity() {

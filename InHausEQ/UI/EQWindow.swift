@@ -73,7 +73,7 @@ struct EQWindowView: View {
                     .toggleStyle(.switch).fixedSize()
                     .help("Lower the preamp automatically to prevent clipping.")
             }
-            Text(String(format: "Effective preamp %+.1f dB", model.effectivePreampDB))
+            Text(String(format: "Effective preamp %+.1f dB", model.bypass ? 0 : model.effectivePreampDB))
                 .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         }
     }
@@ -128,8 +128,17 @@ struct EQWindowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("InHaus EQ")
                     .font(.title2.weight(.semibold))
-                Text(model.headphone.map { $0.name + (model.isAdjusted ? "  /  Custom" : "  /  Reference") } ?? "No headphone profile")
-                    .foregroundStyle(.secondary).lineLimit(1)
+                if let profile = model.headphone {
+                    HStack(spacing: 6) {
+                        Text(profile.name).lineLimit(1).minimumScaleFactor(0.85)
+                        Text(model.isAdjusted ? "/  Custom" : "/  Reference").fixedSize()
+                    }
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .help(profile.name)
+                } else {
+                    Text("No headphone profile").foregroundStyle(.secondary)
+                }
             }
             Spacer()
             Button("Reset") { confirmingReset = true }
@@ -173,7 +182,7 @@ struct EQWindowView: View {
                             .frame(height: height)
                             .id(model.profileRevision)
                         BandReadout(width: compact ? 40 : 48, value: sliderBinding(i, base: correction[i]), label: EQModel.labels[i])
-                            .id("\(model.deviceName)-\(correction[i])")
+                            .id("\(model.profileRevision)-\(correction[i])")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(abs(shown) < 0.05 ? Color.secondary : Color.primary)
                     }
@@ -251,7 +260,7 @@ struct EQWindowView: View {
             }
             Text(footnote)
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
         .font(.callout)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.plainText, .text]) { result in

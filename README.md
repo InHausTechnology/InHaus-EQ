@@ -19,7 +19,7 @@
 - **Per-app volume.** Turn any app that's playing down to 0% or up to 200%.
 - **App mixer.** The equalizer window keeps paused sources until they quit. The menu bar shows active sources. Select the checkbox beside an app to gray out a source and silence it. Uncheck it to restore the saved volume. Mute clears when the source or InHaus EQ quits.
 - **Sample-rate control.** Set your output's sample rate (up to 192 kHz on devices that support it) from the menu bar. Enable **Match sample rate** below the rate picker to follow the playing track. Allow Automation access to Music when prompted. Matching is off by default. If Music reports no rate or the device cannot play it, the current rate stays in place. Switching can briefly interrupt playback. Turn matching off to choose a rate manually.
-- **Fine adjustments.** Drag a band in 0.5 dB steps or hover over its slider and press the arrow keys for 0.1 dB steps. Click the number above a band to enter a value from −12 to +12 dB. Press Return to apply or Escape to cancel.
+- **Fine adjustments.** Drag a band or hover over its slider and press the arrow keys for 0.1 dB steps. Click the number below a band to enter a value from −12 to +12 dB. Press Return to apply or Escape to cancel.
 - **Stays out of the way.** Menu bar only, no Dock icon, optional launch at login.
 
 ## Requirements
@@ -55,6 +55,10 @@ Requires Xcode 26 or later.
 1. Clone this repository and open `InHausEQ.xcodeproj`.
 2. Under **Signing & Capabilities**, choose your team (a free Personal Team works).
 3. Press **⌘R**.
+
+Run `bash Tests/run.sh` to check the DSP, spectrum, routing, imports and window layouts.
+If a restricted build log reports `sandbox_apply: Operation not permitted` followed by a
+`swift-plugin-server` error for `Observable()`, build directly in Xcode with **⌘B**.
 
 To make a release `.dmg`, run:
 

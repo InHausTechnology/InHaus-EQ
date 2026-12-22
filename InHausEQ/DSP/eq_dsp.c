@@ -234,6 +234,12 @@ int eq_set_bands(EQEngine *e, const EQBand *bands, int count, float preampDB) {
 void eq_set_sample_rate(EQEngine *e, double sampleRate) {
     if (!e || !(sampleRate > 0.0) || !isfinite(sampleRate)) return;
     e->fs = sampleRate;
+    /* The old history belongs to a different stream and possibly a different clock. */
+    for (int i = 0; i < EQ_SCOPE_SIZE; ++i) {
+        atomic_store_explicit(&e->scope[0][i], 0, memory_order_relaxed);
+        atomic_store_explicit(&e->scope[1][i], 0, memory_order_relaxed);
+    }
+    atomic_store_explicit(&e->scopePos, 0, memory_order_release);
     for (int s = 0; s < EQ_SLOTS; s++) build_slot(e, &e->slot[s]);
     atomic_store(&e->smoothCoef, smoothing_coef(sampleRate));
     reset_audio(e);

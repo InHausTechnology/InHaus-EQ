@@ -136,16 +136,14 @@ struct MenuBarView: View {
 struct StudioSettings: View {
     @Bindable var analyzer: SpectrumAnalyzer
     var expanded = false
-    @State private var launchAtLogin = LaunchAtLogin.isEnabled
     @State private var loginError: String?
 
     var body: some View {
         Menu {
             Toggle("Launch at Login", isOn: Binding(
-                get: { launchAtLogin },
+                get: { LaunchAtLogin.shared.isEnabled },
                 set: { on in
                     loginError = LaunchAtLogin.set(on)
-                    launchAtLogin = LaunchAtLogin.isEnabled
                 }
             ))
             Toggle("Live Menu Bar Icon", isOn: $analyzer.iconEnabled)
@@ -163,8 +161,13 @@ struct StudioSettings: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Settings")
-        .onAppear { launchAtLogin = LaunchAtLogin.isEnabled }
-        if let loginError { Text(loginError).foregroundStyle(.red).font(.caption) }
+        .onAppear { LaunchAtLogin.shared.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            LaunchAtLogin.shared.refresh()
+        }
+        .alert("Launch at Login", isPresented: Binding(
+            get: { loginError != nil }, set: { if !$0 { loginError = nil } }
+        )) { Button("OK") {} } message: { Text(loginError ?? "") }
 
     }
 }
@@ -200,6 +203,7 @@ struct StudioProfile: View {
     let catalog: AutoEQCatalog
     @State private var expanded = false
     @State private var deletion: HeadphoneProfile?
+    @State private var deletionUID = ""
     @State private var deletionError: String?
 
     @Environment(\.colorScheme) private var scheme
@@ -216,7 +220,9 @@ struct StudioProfile: View {
                         .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 9))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(model.headphone?.name ?? "No headphone profile")
-                            .font(.headline).lineLimit(2)
+                            .font(.headline).lineLimit(2).minimumScaleFactor(0.85)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(model.headphone?.name ?? "No headphone profile")
                         Text(model.isAdjusted ? "Custom" : model.headphone == nil ? "Flat EQ" : "Reference")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -245,8 +251,9 @@ struct StudioProfile: View {
         ), presenting: deletion) { profile in
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) {
+                guard deletionUID == model.deviceUID else { return }
                 do {
-                    try catalog.deleteImport(profile, for: model.deviceUID)
+                    try catalog.deleteImport(profile, for: deletionUID)
                     deletionError = nil
                     if model.headphone == profile { model.headphone = nil }
                 } catch { deletionError = error.localizedDescription }
@@ -274,7 +281,7 @@ struct StudioProfile: View {
                 .contentShape(Rectangle())
             }
             if let profile {
-                Button { deletion = profile } label: {
+                Button { deletionUID = model.deviceUID; deletion = profile } label: {
                     Image(systemName: "xmark").font(.caption).frame(width: 20, height: 24)
                         .contentShape(Rectangle())
                 }
