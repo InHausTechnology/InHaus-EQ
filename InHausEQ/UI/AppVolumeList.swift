@@ -92,8 +92,28 @@ private struct AppVolumeRow: View {
             Slider(value: binding, in: 0...200)
                 .disabled(muted)
                 .controlSize(.small)
+            if let problem {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .font(.callout)
+    }
+
+    /// Why the app isn't playing at the volume shown. An app that should be silent anyway
+    /// has nothing to explain.
+    private var problem: String? {
+        switch manager.fallbacks[app.id] {
+        case .normalVolume:
+            return "Couldn’t set this volume, so it’s playing at normal volume. Trying again."
+        case .silent where !manager.muted.contains(app.id) && manager.percent(for: app.id) > 0:
+            return "Couldn’t set this volume, so it’s silent for now. Trying again."
+        default:
+            return nil
+        }
     }
 
     /// Snaps to 100% near the middle so "normal" is easy to land on.

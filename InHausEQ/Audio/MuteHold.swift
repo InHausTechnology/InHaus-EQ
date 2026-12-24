@@ -16,9 +16,10 @@ final class MuteHold: @unchecked Sendable {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
 
     /// Mutes the processes the description covers. Always lets go after `limit` seconds,
-    /// from a background queue, so a stuck start can't leave the Mac silent.
+    /// from a background queue, so a stuck start can't leave the Mac silent. Only pass nil
+    /// for a single app that should stay silent until you call release().
     /// Returns nil if macOS refuses the tap; the caller then carries on without a hold.
-    init?(_ description: CATapDescription, limit: TimeInterval = 10) {
+    init?(_ description: CATapDescription, limit: TimeInterval? = 10) {
         description.uuid = UUID()
         description.name = "InHausEQ-hold"
         description.isPrivate = true
@@ -27,8 +28,10 @@ final class MuteHold: @unchecked Sendable {
         guard AudioHardwareCreateProcessTap(description, &tap) == noErr,
               tap != kAudioObjectUnknown else { return nil }
         tapID = tap
-        release(after: limit)
+        if let limit { release(after: limit) }
     }
+
+    deinit { release() }
 
     /// Give a new pipeline a moment to read its first buffer before letting go.
     func release(after delay: TimeInterval) {

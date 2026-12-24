@@ -167,6 +167,17 @@ enum CA {
         readIDList(system, kAudioHardwarePropertyProcessObjectList)
     }
 
+    /// Leaves out processes that have quit. macOS refuses a tap's whole process list if even
+    /// one of them is gone.
+    static func liveProcesses(_ objects: [AudioObjectID]) -> [AudioObjectID] {
+        live(objects, in: processObjects())
+    }
+
+    /// An empty `current` means the list couldn't be read, so nothing is left out.
+    static func live(_ objects: [AudioObjectID], in current: [AudioObjectID]) -> [AudioObjectID] {
+        current.isEmpty ? objects : objects.filter(Set(current).contains)
+    }
+
     static func processObject(forPID pid: pid_t) -> AudioObjectID? {
         var address = makeAddress(kAudioHardwarePropertyTranslatePIDToProcessObject)
         var qualifier = pid

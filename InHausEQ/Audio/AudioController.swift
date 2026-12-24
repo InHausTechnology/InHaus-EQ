@@ -87,7 +87,7 @@ final class AudioController {
         ownProcess = CA.processObject(forPID: getpid())
 
         appVolume.onExclusionsChanged = { [weak self] in
-            self?.pushExclusions()
+            self?.pushExclusions() ?? true
         }
         watcher.onTick = { [weak self] all, playing, inCall in
             self?.appVolume.update(all: all, playing: playing, inCall: inCall)
@@ -188,9 +188,8 @@ final class AudioController {
     private func holdAudio() {
         guard started, !needsPermission, !awaitingPermission else { return }
         let adjusted = Set(appVolume.excludedObjects)
-        var keep = watcher.systemSounds.union(watcher.inCall.subtracting(adjusted))
-        if let own = ownProcess { keep.insert(own) }
-        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: Array(keep))
+        let keep = watcher.systemSounds.union(watcher.inCall.subtracting(adjusted))
+        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: liveWithOwn(keep))
         if #available(macOS 26.0, *) {
             description.bundleIDs = Array(ProcessWatcher.systemBundles)
         }
@@ -249,10 +248,10 @@ final class AudioController {
         let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
             .first { !$0.isTerminated }
         var session = music
-        session.update(isOpen: app != nil, matching: matchMusic)
+        session.update(isRunning: app != nil, matching: matchMusic, now: ProcessInfo.processInfo.systemUptime)
         if session != music { music = session }
         guard let app else {
-            musicClosed()
+            if !music.isOpen { musicClosed() }
             return
         }
         guard matchMusic, isRunning, musicQuery == nil else { return }
@@ -353,10 +352,13 @@ final class AudioController {
     // MARK: - Pipeline
 
     private var excludeList: [AudioObjectID] {
-        var list = Array(watcher.systemSounds)
-        if let own = ownProcess { list.append(own) }
-        for process in watcher.inCall where !list.contains(process) { list.append(process) }
-        for process in appVolume.excludedObjects where !list.contains(process) { list.append(process) }
+        liveWithOwn(watcher.systemSounds.union(watcher.inCall).union(appVolume.excludedObjects))
+    }
+
+    /// Our own process is always kept: a tap that covered it would feed our output back in.
+    private func liveWithOwn(_ objects: Set<AudioObjectID>) -> [AudioObjectID] {
+        var list = CA.liveProcesses(Array(objects))
+        if let own = ownProcess, !list.contains(own) { list.append(own) }
         return list
     }
 
@@ -421,13 +423,22 @@ final class AudioController {
         scheduleSwitch(force: true, delay: .seconds(delay), isRetry: true)
     }
 
-    private func pushExclusions() {
-        guard let pipeline, pipeline.isRunning else { return }
-        do {
-            try pipeline.updateTapProcesses(excludeList)
-        } catch {
-            log.error("Tap update failed: \(String(describing: error), privacy: .public)")
+    /// Updates the global tap's exclude list. Returns false if macOS refused it. Apps with
+    /// their own pipeline would then play twice, even muted ones, so this also mutes
+    /// everything and rebuilds with a new tap.
+    @discardableResult
+    private func pushExclusions() -> Bool {
+        guard let pipeline, pipeline.isRunning else { return true }   // the next rebuild applies it
+        for _ in 1...2 {   // an app can quit just after the list was made, so make it again once
+            do {
+                try pipeline.updateTapProcesses(excludeList)
+                return true
+            } catch {
+                log.error("Tap update failed: \(String(describing: error), privacy: .public)")
+            }
         }
+        if !forceSwitchPending { scheduleSwitch(force: true, delay: .milliseconds(20)) }
+        return false
     }
 
     private func processesChanged(newlyPlaying: Set<AudioObjectID>, inCall: Set<AudioObjectID>) {

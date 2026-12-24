@@ -105,7 +105,7 @@ enum AutoEQParser {
             return nil   // low-pass, high-pass etc. aren't supported
         }
 
-        guard let fc = number(after: "FC", upper: upper, tokens: tokens),
+        guard let fc = frequency(upper),
               let gain = number(after: "GAIN", upper: upper, tokens: tokens) else { return nil }
         // Equalizer APO shelves may leave out Q; 0.707 is close to its default slope.
         let shelfQ: Float? = upper.contains("Q") || type == EQ_PEAK ? nil : 0.707
@@ -115,6 +115,31 @@ enum AutoEQParser {
                                freqHz: clamp(fc, 20, 20000),
                                gainDB: clamp(gain, -20, 20),
                                q: clamp(q, 0.1, 10))
+    }
+
+    /// Reads the value after "Fc" in Hz: "105", "105Hz", "1kHz", "1.5 kHz", "1k", "1,000 Hz".
+    /// nil for anything it isn't sure about, so the filter is reported as left out instead of
+    /// being applied at the wrong frequency.
+    private static func frequency(_ upper: [String]) -> Float? {
+        guard let i = upper.firstIndex(of: "FC"), i + 1 < upper.count else { return nil }
+        // Some programs separate thousands with a kind of space that doesn't break a line.
+        var digits = upper[i + 1].filter { $0 != "\u{00A0}" && $0 != "\u{202F}" }
+        var unit = String(digits.drop { "+.,0123456789".contains($0) })
+        digits.removeLast(unit.count)
+        if unit.isEmpty, i + 2 < upper.count {
+            let next = upper[i + 2]
+            if next.first?.isNumber == true { return nil }   // "1 000 Hz"
+            if next == "KHZ" || next == "K" { unit = next }
+        }
+        // "1,000" is a thousand. Any other comma is a decimal point: "63,8".
+        let isThousands = digits.range(of: #"^[0-9]{1,3}(,[0-9]{3})+(\.[0-9]*)?$"#, options: .regularExpression) != nil
+        digits = digits.replacingOccurrences(of: ",", with: isThousands ? "" : ".")
+        guard let value = Float(digits), value.isFinite else { return nil }
+        switch unit {
+        case "", "HZ": return value
+        case "K", "KHZ": return value * 1000
+        default: return nil
+        }
     }
 
     private static func number(after key: String, upper: [String], tokens: [String]) -> Float? {

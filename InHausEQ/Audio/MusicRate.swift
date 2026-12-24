@@ -5,18 +5,29 @@ import Carbon
 struct MusicSession: Equatable {
     /// The rate to return to when Music closes while matching is on.
     static let defaultRate = 48000.0
+    /// macOS can leave Music out of the running apps for a moment while it plays, so it only
+    /// counts as closed after it has been missing for this long.
+    static let closeDelay: TimeInterval = 3
 
     private(set) var isOpen = false
     /// True from the moment Music closes until the output has been put back.
     private(set) var needsDefault = false
+    private var missingSince: TimeInterval?
 
-    mutating func update(isOpen open: Bool, matching: Bool) {
-        if open {
-            needsDefault = false
-        } else if isOpen && matching {
-            needsDefault = true
+    /// `now` must never go backward and shouldn't count time asleep, like systemUptime.
+    mutating func update(isRunning: Bool, matching: Bool, now: TimeInterval) {
+        if isRunning || !matching { needsDefault = false }
+        if isRunning {
+            isOpen = true
+            missingSince = nil
+        } else if isOpen {
+            let since = missingSince ?? now
+            missingSince = since
+            guard now - since >= Self.closeDelay else { return }
+            isOpen = false
+            missingSince = nil
+            needsDefault = matching
         }
-        isOpen = open
     }
 
     /// The rate has been put back, or something else now decides it.

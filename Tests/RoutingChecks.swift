@@ -32,7 +32,9 @@ struct RoutingChecks {
         checkOutputBounds()
         checkMonoOutput()
         checkMusicSession()
-        print("Call routing, output identification and stereo buffer checks passed")
+        checkFailures()
+        checkQuitApps()
+        print("Call routing, failed taps, output identification and stereo buffer checks passed")
     }
 
     static func checkVolumeList() {
@@ -55,25 +57,87 @@ struct RoutingChecks {
         precondition(settled([], 6).isEmpty && since.isEmpty)
     }
 
+    /// An app keeps its mute and its place in the list until it has really quit.
+    static func checkQuitApps() {
+        var since: [String: TimeInterval] = [:]
+        func quit(_ running: Set<String>, _ now: TimeInterval) -> Set<String> {
+            AppVolumeManager.quitApps(["chat", "music"], running: running, missingSince: &since, now: now)
+        }
+        precondition(quit(["chat", "music"], 0).isEmpty)
+        precondition(quit(["chat"], 1).isEmpty)                 // one wrong reading
+        precondition(quit(["chat", "music"], 2).isEmpty && since.isEmpty)
+        precondition(quit(["chat"], 5).isEmpty)                 // timed from here, not from 1
+        precondition(quit(["chat"], 7.9).isEmpty)
+        precondition(quit(["chat"], 8) == ["music"])
+        precondition(quit([], 9) == ["music"])                  // each app has its own time
+        precondition(quit([], 12) == ["chat", "music"])
+    }
+
+    /// What happens when macOS refuses a tap or an app's own pipeline doesn't start.
+    static func checkFailures() {
+        // One process that quit must not cost the others their place in the list.
+        precondition(CA.live([4, 7, 9], in: [9, 4, 5]) == [4, 9])
+        precondition(CA.live([4, 7], in: []) == [4, 7])     // unreadable list: keep everything
+
+        typealias Manager = AppVolumeManager
+        precondition(Manager.staysSilent(percent: 100, muted: true, inCall: false))
+        precondition(Manager.staysSilent(percent: 100, muted: true, inCall: true))
+        precondition(Manager.staysSilent(percent: 0, muted: false, inCall: true))
+        precondition(Manager.staysSilent(percent: 50, muted: false, inCall: false))
+        precondition(!Manager.staysSilent(percent: 50, muted: false, inCall: true))
+        precondition(!Manager.staysSilent(percent: 150, muted: false, inCall: false))
+        precondition((1...7).map(Manager.retryDelay) == [1, 2, 4, 8, 16, 30, 30])
+    }
+
     static func checkMusicSession() {
         var music = MusicSession()
-        music.update(isOpen: false, matching: true)      // app launched with Music closed
-        precondition(!music.needsDefault)
-        music.update(isOpen: true, matching: true)
-        music.update(isOpen: false, matching: true)
+        var now: TimeInterval = 100
+        func see(_ running: Bool, matching: Bool = true, after seconds: TimeInterval = 1) {
+            now += seconds
+            music.update(isRunning: running, matching: matching, now: now)
+        }
+        func close(matching: Bool = true) { for _ in 0...3 { see(false, matching: matching) } }
+
+        close()                                          // app launched with Music closed
+        precondition(!music.isOpen && !music.needsDefault)
+        see(true)
+        see(false)                                       // one wrong reading while Music plays
+        precondition(music.isOpen && !music.needsDefault)
+        see(true)
+        see(false, after: 5)                             // each gap is timed from its own start
+        see(false, after: 0.01)                          // several readings can come at once
+        see(false, after: 0.01)
+        precondition(music.isOpen && !music.needsDefault)
+        see(true)
+
+        close()
         precondition(!music.isOpen && music.needsDefault)
-        music.update(isOpen: false, matching: true)      // still waiting, e.g. for a call to end
+        see(false)                                       // still waiting, e.g. for a call to end
         precondition(music.needsDefault)
         music.settle()
-        music.update(isOpen: false, matching: true)      // only once, so a manual choice sticks
+        see(false)                                       // only once, so a manual choice sticks
         precondition(!music.needsDefault)
-        music.update(isOpen: true, matching: false)      // matching off: leave the rate alone
-        music.update(isOpen: false, matching: false)
+
+        see(true)
+        close()
+        see(false, matching: false)                      // matching turned off while waiting
         precondition(!music.needsDefault)
-        music.update(isOpen: true, matching: true)
-        music.update(isOpen: false, matching: true)
-        music.update(isOpen: true, matching: true)       // reopened before the change was made
+        see(false)                                       // turning it back on doesn't bring it back
         precondition(!music.needsDefault)
+
+        see(true)
+        see(false)
+        see(false, matching: false)                      // turned off before Music counts as closed
+        close(matching: false)
+        precondition(!music.isOpen && !music.needsDefault)
+
+        see(true, matching: false)                       // matching off: leave the rate alone
+        close(matching: false)
+        precondition(!music.isOpen && !music.needsDefault)
+        see(true)
+        close()
+        see(true)                                        // reopened before the change was made
+        precondition(music.isOpen && !music.needsDefault)
     }
 
     static func checkMonoOutput() {

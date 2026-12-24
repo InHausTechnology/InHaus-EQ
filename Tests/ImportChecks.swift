@@ -54,5 +54,24 @@ struct ImportChecks {
         precondition(mixed.profile.filters == [HeadphoneFilter(type: Int32(EQ_LOWSHELF.rawValue),
                                                                freqHz: 105, gainDB: 4, q: 0.707)])
         precondition(mixed.skipped == 2)
+
+        func frequency(_ text: String) -> Float? {
+            try? AutoEQParser.parse("Filter 1: ON PK Fc \(text) Gain 2.0 dB Q 1.00", name: "Fc").filters[0].freqHz
+        }
+        for text in ["1kHz", "1 kHz", "1KHZ", "1k", "1.0 kHz", "1000", "1000Hz", "1000 Hz", "1,000 Hz",
+                     "1\u{00A0}000 Hz", "1\u{202F}kHz"] {
+            precondition(frequency(text) == 1000, text)
+        }
+        precondition(frequency("1.5kHz") == 1500 && frequency("1,5 kHz") == 1500)
+        precondition(frequency("10,000.0 Hz") == 10000 && frequency("63,5 Hz") == 63.5)
+        // Anything unclear is left out and counted, never guessed.
+        for text in ["1 000 Hz", "1e3 Hz", "1.000,5 Hz", "1mHz", "abc"] {
+            precondition(frequency(text) == nil, text)
+        }
+        let unclear = try AutoEQParser.parseCounting("""
+        Filter 1: ON PK Fc 1 000 Hz Gain 2.0 dB Q 1.00
+        Filter 2: ON HSC Fc 10kHz Gain -2.0 dB Q 0.70
+        """, name: "Unclear")
+        precondition(unclear.profile.filters.map(\.freqHz) == [10000] && unclear.skipped == 1)
     }
 }
