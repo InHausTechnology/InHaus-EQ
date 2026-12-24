@@ -33,6 +33,26 @@ struct ImportChecks {
         precondition(reopened.unassigned.isEmpty)
         precondition(reopened.imports(for: "DAC") == [reference])
         precondition(reopened.imports(for: "Speakers") == [spare, renamed])
+        try checkParser()
         print("Output imports, migration, search isolation, duplicates and deletion passed")
+    }
+
+    @MainActor static func checkParser() throws {
+        let many = (1...22).map { "Filter \($0): ON PK Fc \($0 * 100) Hz Gain 1.0 dB Q 1.00" }
+        let long = try AutoEQParser.parseCounting((["Preamp: -6.4dB"] + many).joined(separator: "\n"), name: "Long")
+        precondition(long.profile.preampDB == -6.4)
+        precondition(long.profile.filters.count == 20 && long.skipped == 2)
+        precondition(AutoEQParser.maxFilters + EQModel.frequencies.count <= Int(EQ_MAX_BANDS))
+
+        let mixed = try AutoEQParser.parseCounting("""
+        Preamp: -3 dB
+        Filter 1: ON LS Fc 105Hz Gain 4.0 dB
+        Filter 2: OFF PK Fc 1000 Hz Gain 2.0 dB Q 1.00
+        Filter 3: ON LP Fc 18000 Hz
+        Filter 4: ON PK Fc 2000 Hz Gain 2.0 dB
+        """, name: "Mixed")
+        precondition(mixed.profile.filters == [HeadphoneFilter(type: Int32(EQ_LOWSHELF.rawValue),
+                                                               freqHz: 105, gainDB: 4, q: 0.707)])
+        precondition(mixed.skipped == 2)
     }
 }

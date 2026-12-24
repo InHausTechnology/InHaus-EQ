@@ -35,7 +35,8 @@ final class EQModel {
     var gains: [Float] = Array(repeating: 0, count: 10) { didSet { changed(bands: true) } }
     var preampDB: Float = 0 { didSet { changed(bands: true) } }
     var masterPercent: Float = 100 { didSet { changed(master: true) } }
-    var autoHeadroom = UserDefaults.standard.bool(forKey: "autoHeadroom") {
+    /// On unless you turn it off: boosts then can't push loud music into the limiter.
+    var autoHeadroom = UserDefaults.standard.object(forKey: "autoHeadroom") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(autoHeadroom, forKey: "autoHeadroom")
             pushBands()
@@ -156,7 +157,7 @@ final class EQModel {
     /// Reset audio controls without deleting the library or other output profiles.
     func reset() {
         audio.matchMusic = false
-        autoHeadroom = false
+        autoHeadroom = true
         apply(.flat)
         bypass = false
         audio.appVolume.resetVolumes()

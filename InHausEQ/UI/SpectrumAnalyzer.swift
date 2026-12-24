@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import AppKit
 import Observation
 
 @MainActor
@@ -24,7 +25,8 @@ final class SpectrumAnalyzer {
     private(set) var before = [Float](repeating: SpectrumAnalyzer.floorDB, count: SpectrumAnalyzer.points)
     /// False when no engine has delivered audio for a moment (paused or stopped).
     private(set) var isLive = false
-    /// 0...1 bar heights for the menu bar icon.
+    /// 0...1 bar heights for the menu bar icon, at most 20 times a second: macOS redraws
+    /// the whole menu bar item for each change.
     private(set) var iconLevels = [Float](repeating: 0, count: SpectrumAnalyzer.iconBars)
     /// Bumps every update, so views always see a change.
     private(set) var frame = 0
@@ -40,6 +42,7 @@ final class SpectrumAnalyzer {
     @ObservationIgnored private var lastPositions: [OpaquePointer: (position: UInt32, changedAt: Date)] = [:]
     @ObservationIgnored private var scratch = [Float](repeating: SpectrumAnalyzer.floorDB, count: SpectrumAnalyzer.points)
     @ObservationIgnored private var lastUpdate = Date()
+    @ObservationIgnored private var lastIconUpdate = Date.distantPast
 
     /// Rises quickly, falls at this many dB per second (like a real meter).
     private let releaseDBPerSecond: Float = 80
@@ -59,17 +62,25 @@ final class SpectrumAnalyzer {
     func addViewer() { viewers += 1 }
     func removeViewer() { viewers = max(0, viewers - 1) }
 
+    /// False while our windows are closed, minimized, fully covered or on another desktop.
+    /// The menu bar item has a window of its own, which is always visible and doesn't count.
+    private static var hasVisibleWindow: Bool {
+        NSApplication.shared.windows.contains {
+            $0.occlusionState.contains(.visible) && !$0.className.contains("StatusBar")
+        }
+    }
+
     // MARK: - Loop
 
     /// One update. Returns how long to wait before the next, in milliseconds.
     private func tick() -> Int {
-        let wantsGraph = viewers > 0
+        let wantsGraph = viewers > 0 && Self.hasVisibleWindow
         guard wantsGraph || iconEnabled else {
             if isLive { isLive = false }
             return 500
         }
         update(includeBefore: wantsGraph)   // the icon only needs the after-EQ levels
-        updateIcon()   // The dropdown also uses these levels while its graph is visible.
+        if iconEnabled { updateIcon() }
         frame &+= 1
         if !isLive { return 250 }            // nothing playing: just check a few times a second
         return wantsGraph ? 16 : 50
@@ -119,6 +130,9 @@ final class SpectrumAnalyzer {
             }
             return
         }
+        let now = Date()
+        guard now.timeIntervalSince(lastIconUpdate) >= 0.045 else { return }
+        lastIconUpdate = now
         var levels = [Float](repeating: 0, count: Self.iconBars)
         for bar in 0..<Self.iconBars {
             let lo = bar * Self.points / Self.iconBars

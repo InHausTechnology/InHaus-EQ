@@ -26,7 +26,7 @@ typedef struct {
     int   enabled;  /* 1 = on, 0 = off */
 } EQBand;
 
-#define EQ_MAX_BANDS 24
+#define EQ_MAX_BANDS 32
 
 typedef struct EQEngine EQEngine; /* opaque; Swift sees it as OpaquePointer */
 
@@ -39,7 +39,7 @@ void      eq_destroy(EQEngine *e);
 int    eq_set_bands(EQEngine *e, const EQBand *bands, int count, float preampDB);
 /* Call only while audio is stopped. Recomputes filters and clears their state. */
 void   eq_set_sample_rate(EQEngine *e, double sampleRate);
-/* Master gain in dB, clamped -60...+12. Negative infinity requests silence. Smoothed over ~30 ms on the audio thread. */
+/* Master gain in dB, clamped -120...+18.1 (400% master x 200% app). Negative infinity requests silence. Smoothed over ~30 ms on the audio thread. */
 void   eq_set_master_gain_db(EQEngine *e, float db);
 /* Linear input gain (tap headroom fix), clamped 1...8. */
 void   eq_set_input_gain(EQEngine *e, float linear);
@@ -71,6 +71,7 @@ double   eq_get_sample_rate(const EQEngine *e);
 
 /* Processes `frames` stereo frames. Strides are in floats:
    interleaved stereo -> inL = buf, inR = buf + 1, inStride = 2.
+   Mono output: pass the same pointer for outL and outR to get the average of both.
    Real-time safe: no allocation, no locks, no I/O. */
 void   eq_process(EQEngine *e,
                   const float *inL, const float *inR, int inStride,

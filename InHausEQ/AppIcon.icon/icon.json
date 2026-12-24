@@ -1,31 +1,86 @@
 {
-  "fill": {
-    "automatic-gradient": "extended-srgb:0.03529,0.26667,0.81569,1.00000"
-  },
-  "groups": [
+  "fill-specializations": [
     {
-      "layers": [
-        {
-          "fill": "none",
-          "image-name": "InHausEQ.png",
-          "name": "InHaus EQ House",
-          "position": {
-            "scale": 1.245,
-            "translation-in-points": [
-              0,
-              0
-            ]
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.00000,0.52941,0.94118,1.00000",
+          "extended-srgb:0.24314,0.00000,0.80392,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.0472,
+            "y": -0.0396
+          },
+          "stop": {
+            "x": 0.9528,
+            "y": 1.0396
           }
         }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.00000,0.16941,0.30118,1.00000",
+          "extended-srgb:0.07780,0.00000,0.25725,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.0472,
+            "y": -0.0396
+          },
+          "stop": {
+            "x": 0.9528,
+            "y": 1.0396
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Bars",
+      "layers": [
+        {
+          "fill": {
+            "solid": "extended-gray:1.00000,1.00000"
+          },
+          "glass": true,
+          "image-name": "Bars.svg",
+          "name": "Bars"
+        }
       ],
-      "name": "Artwork",
       "shadow": {
         "kind": "neutral",
         "opacity": 0.5
       },
+      "specular": true,
       "translucency": {
-        "enabled": false,
-        "value": 0.5
+        "enabled": true,
+        "value": 0.2
+      }
+    },
+    {
+      "name": "House",
+      "layers": [
+        {
+          "fill": {
+            "solid": "extended-gray:1.00000,1.00000"
+          },
+          "glass": true,
+          "image-name": "House.svg",
+          "name": "House"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.2
       }
     }
   ],

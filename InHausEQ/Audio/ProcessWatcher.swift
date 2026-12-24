@@ -12,8 +12,8 @@ import CoreAudio
 
 @MainActor
 final class ProcessWatcher {
-    /// Only processes eligible for the mixer. Calls must bypass per-app taps too.
-    var onTick: ((_ all: Set<AudioObjectID>, _ playing: Set<AudioObjectID>) -> Void)?
+    /// Every process except system sounds, the ones playing, and the ones on a call.
+    var onTick: ((_ all: Set<AudioObjectID>, _ playing: Set<AudioObjectID>, _ inCall: Set<AudioObjectID>) -> Void)?
     /// Only when something relevant changed: processes that just started playing,
     /// and every process currently on a voice or video call.
     var onChange: ((_ newlyPlaying: Set<AudioObjectID>, _ inCall: Set<AudioObjectID>) -> Void)?
@@ -113,8 +113,8 @@ final class ProcessWatcher {
         inCall = nowInCall
         firstTick = false
 
-        let eligible = all.subtracting(excluded).subtracting(nowInCall)
-        onTick?(eligible, nowPlaying.intersection(eligible))
+        let eligible = all.subtracting(excluded)
+        onTick?(eligible, nowPlaying.intersection(eligible), nowInCall.intersection(eligible))
         if !newlyPlaying.isEmpty || callsChanged || exclusionsChanged {
             onChange?(newlyPlaying, nowInCall)
         }

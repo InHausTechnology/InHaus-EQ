@@ -80,6 +80,15 @@ int main(void) {
     failures += out[0]!=1 || out[1]!=-.25f;
     for(int i=0;i<3;i++) run(e,N);
     failures += memcmp(x,l,sizeof x)!=0;
+    // A mono output hears both channels, not just the right one.
+    float both[] = {.5f, .25f}, mono;
+    eq_process(e, both, both+1, 2, &mono, &mono, 1, 1);
+    assert(mono == .375f);
+    // 400% master with 200% on one app is a gain of 8.
+    eq_set_master_gain_db(e, 20*log10f(8));
+    for(int i=0;i<N;i++) x[i]=.01f;
+    run(e,N);
+    assert(fabs(l[N-1]-.08)<1e-5);
     eq_destroy(e);
 #ifndef BASELINE
     EQBand boosts[]={{EQ_PEAK,1000,6,1.41,1},{EQ_PEAK,1000,3,1,1}};

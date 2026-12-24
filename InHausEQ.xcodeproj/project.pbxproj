@@ -14,7 +14,6 @@
 		346E325030918C000008A3E7 /* Exceptions for "InHausEQ" folder in "InHausEQ" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
-				AppIcon.icon,
 				Info.plist,
 			);
 			target = 346E324030918BAD0008A3E7 /* InHausEQ */;
@@ -262,6 +261,7 @@
 				CODE_SIGN_ENTITLEMENTS = InHausEQ.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -277,8 +277,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				CURRENT_PROJECT_VERSION = 4;
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.inhausrepair.eq;
 				PRODUCT_MODULE_NAME = InHausEQ;
 				PRODUCT_NAME = "InHaus EQ";
@@ -302,6 +301,7 @@
 				CODE_SIGN_ENTITLEMENTS = InHausEQ.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 5;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -317,8 +317,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				CURRENT_PROJECT_VERSION = 4;
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.inhausrepair.eq;
 				PRODUCT_MODULE_NAME = InHausEQ;
 				PRODUCT_NAME = "InHaus EQ";

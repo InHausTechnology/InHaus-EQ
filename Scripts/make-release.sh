@@ -2,8 +2,8 @@
 #
 #  make-release.sh — builds a Release copy of InHaus EQ and packages it as a .dmg.
 #
-#  Run from Terminal:   bash ~/Desktop/InHausEQ/Scripts/make-release.sh
-#  Result:              ~/Desktop/InHausEQ/dist/InHaus-EQ-<version>.dmg
+#  Run from Terminal:   bash ~/Documents/InHausEQ/Scripts/make-release.sh
+#  Result:              ~/Documents/InHausEQ/dist/InHaus-EQ-<version>.dmg
 #
 #  Signed with your Personal Team (free), not notarized, so people opening it for the
 #  first time need System Settings → Privacy & Security → Open Anyway (see the

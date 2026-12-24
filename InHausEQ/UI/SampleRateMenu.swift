@@ -57,7 +57,7 @@ struct SampleRateMenu: View {
                 menu.fixedSize()
             }
         }
-        .disabled(!audio.isRunning || audio.matchMusic)
+        .disabled(!audio.isRunning || audio.isMatchingMusic)
         .help("The output's sample rate, the same setting as Audio MIDI Setup")
     }
 
@@ -104,9 +104,15 @@ struct SampleRateControls: View {
                     Toggle("Match Apple Music", isOn: $audio.matchMusic)
                         .labelsHidden()
                         .toggleStyle(.switch)
+                        .disabled(!audio.music.isOpen)
                 }
                 .frame(width: actionWidth)
-                .help("Follow Apple Music. Rate changes may briefly interrupt audio.")
+                // Fade the whole row and drop the switch's color, so it's clearly unavailable.
+                .grayscale(audio.music.isOpen ? 0 : 1)
+                .opacity(audio.music.isOpen ? 1 : 0.4)
+                .help(audio.music.isOpen
+                      ? "Follow Apple Music. Rate changes may briefly interrupt audio."
+                      : "Open Apple Music to use this. Your setting is remembered.")
             }
             if audio.matchMusic {
                 Text(audio.musicStatus)

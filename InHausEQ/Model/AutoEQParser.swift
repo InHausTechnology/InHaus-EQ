@@ -19,9 +19,17 @@ enum AutoEQParser {
         }
     }
 
-    static let maxFilters = 10
+    /// With the 10 sliders this stays within EQ_MAX_BANDS.
+    static let maxFilters = 20
 
     static func parse(_ text: String, name: String) throws -> HeadphoneProfile {
+        try parseCounting(text, name: name).profile
+    }
+
+    /// Also counts the active filters that couldn't be used: unsupported types, missing
+    /// values, or more than `maxFilters`.
+    static func parseCounting(_ text: String, name: String) throws -> (profile: HeadphoneProfile, skipped: Int) {
+        var skipped = 0
         var preamp: Float = 0
         var filters: [HeadphoneFilter] = []
 
@@ -32,16 +40,20 @@ enum AutoEQParser {
             guard let first = tokens.first?.lowercased() else { continue }
 
             if first == "preamp" {
-                if let value = tokens.dropFirst().compactMap({ Float($0) }).first, value.isFinite {
+                if let value = tokens.dropFirst().compactMap(leadingNumber).first {
                     preamp = clamp(value, -30, 10)
                 }
-            } else if first == "filter", filters.count < maxFilters, let filter = parseFilter(tokens) {
-                filters.append(filter)
+            } else if first == "filter", isOn(tokens) {
+                if filters.count < maxFilters, let filter = parseFilter(tokens) {
+                    filters.append(filter)
+                } else {
+                    skipped += 1
+                }
             }
         }
 
         guard !filters.isEmpty else { throw ParseError.noFilters }
-        return HeadphoneProfile(name: name, preampDB: preamp, filters: filters)
+        return (HeadphoneProfile(name: name, preampDB: preamp, filters: filters), skipped)
     }
 
     /// Parses the sample from the top of this file. Prints and returns the result.
@@ -67,9 +79,20 @@ enum AutoEQParser {
 
     // MARK: - Private
 
+    /// Filters marked OFF are meant to be left out.
+    private static func isOn(_ tokens: [String]) -> Bool {
+        tokens.contains { $0.uppercased() == "ON" }
+    }
+
+    /// Reads "-6.4", "-6.4dB" or "105Hz".
+    private static func leadingNumber(_ token: String) -> Float? {
+        let digits = token.replacingOccurrences(of: "\u{2212}", with: "-").prefix { "+-.0123456789".contains($0) }
+        guard let value = Float(digits), value.isFinite else { return nil }
+        return value
+    }
+
     private static func parseFilter(_ tokens: [String]) -> HeadphoneFilter? {
         let upper = tokens.map { $0.uppercased() }
-        guard upper.contains("ON") else { return nil }   // filters marked OFF are skipped
 
         let type: EQFilterType
         if upper.contains("PK") || upper.contains("PEQ") {
@@ -83,8 +106,10 @@ enum AutoEQParser {
         }
 
         guard let fc = number(after: "FC", upper: upper, tokens: tokens),
-              let gain = number(after: "GAIN", upper: upper, tokens: tokens),
-              let q = number(after: "Q", upper: upper, tokens: tokens) else { return nil }
+              let gain = number(after: "GAIN", upper: upper, tokens: tokens) else { return nil }
+        // Equalizer APO shelves may leave out Q; 0.707 is close to its default slope.
+        let shelfQ: Float? = upper.contains("Q") || type == EQ_PEAK ? nil : 0.707
+        guard let q = number(after: "Q", upper: upper, tokens: tokens) ?? shelfQ else { return nil }
 
         return HeadphoneFilter(type: Int32(type.rawValue),
                                freqHz: clamp(fc, 20, 20000),
@@ -93,9 +118,8 @@ enum AutoEQParser {
     }
 
     private static func number(after key: String, upper: [String], tokens: [String]) -> Float? {
-        guard let i = upper.firstIndex(of: key), i + 1 < tokens.count,
-              let value = Float(tokens[i + 1]), value.isFinite else { return nil }
-        return value
+        guard let i = upper.firstIndex(of: key), i + 1 < tokens.count else { return nil }
+        return leadingNumber(tokens[i + 1])
     }
 
     private static func clamp(_ v: Float, _ lo: Float, _ hi: Float) -> Float {

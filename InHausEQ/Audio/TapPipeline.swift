@@ -114,7 +114,9 @@ final class TapPipeline {
             kAudioSubTapUIDKey: tapDescription.uuid.uuidString,
             // Off for Bluetooth: tap and output share the Bluetooth clock, and drift
             // correction there causes a rhythmic crackle.
-            kAudioSubTapDriftCompensationKey: !CA.isBluetooth(outputDevice)
+            kAudioSubTapDriftCompensationKey: !CA.isBluetooth(outputDevice),
+            // Resample as cleanly as possible whenever the two clocks need correcting.
+            kAudioSubTapDriftCompensationQualityKey: kAudioAggregateDriftCompensationMaxQuality
         ]
         let description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "InHausEQ-\(name)",
@@ -133,8 +135,8 @@ final class TapPipeline {
 
         // The aggregate can take a moment to come alive.
         var waits = 0
-        while !CA.isAlive(aggregateID) && waits < 20 {
-            Thread.sleep(forTimeInterval: 0.05)
+        while !CA.isAlive(aggregateID) && waits < 200 {
+            Thread.sleep(forTimeInterval: 0.005)
             waits += 1
         }
 
@@ -224,7 +226,8 @@ final class TapPipeline {
                 firstChannel += channels
             }
             if outL == nil || outR == nil || lStride != rStride {
-                // Fallback: the first output buffer, its first two channels.
+                // Fallback: the first output buffer, its first two channels. With a single
+                // channel, both pointers match and eq_process averages left and right.
                 guard let first = outputs.first, let d = first.mData, first.mNumberChannels > 0 else { return }
                 let channels = Int(first.mNumberChannels)
                 let p = d.assumingMemoryBound(to: Float.self)

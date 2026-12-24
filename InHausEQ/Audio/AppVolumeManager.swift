@@ -7,6 +7,9 @@
 //  so dragging a slider never starts and stops audio paths. Volumes are remembered
 //  per app and re-applied the next time it runs.
 //
+//  Calls skip the EQ. An app on a call is left alone completely unless you muted it or
+//  changed its volume; then its pipeline stays, with flat filters.
+//
 
 import Foundation
 import AppKit
@@ -29,7 +32,7 @@ final class AppVolumeManager {
         }
     }
 
-    /// Keep previously heard apps until their owning application quits.
+    /// Apps that have played continuously for `settleTime`, kept until they quit.
     private(set) var apps: [AudioApp] = []
     private(set) var muted = Set<String>()
     /// Remembered volumes, bundle ID -> percent. Apps at 100% aren't stored.
@@ -48,14 +51,18 @@ final class AppVolumeManager {
         let pipeline: TapPipeline
         let engine: OpaquePointer
         var objects: [AudioObjectID]
-        init(pipeline: TapPipeline, engine: OpaquePointer, objects: [AudioObjectID]) {
+        var inCall: Bool
+        init(pipeline: TapPipeline, engine: OpaquePointer, objects: [AudioObjectID], inCall: Bool) {
             self.pipeline = pipeline
             self.engine = engine
             self.objects = objects
+            self.inCall = inCall
         }
     }
 
     @ObservationIgnored private var identities: [AudioObjectID: Identity] = [:]
+    @ObservationIgnored private var calls = Set<AudioObjectID>()
+    @ObservationIgnored private var playingSince: [String: TimeInterval] = [:]
     @ObservationIgnored private var pipelines: [String: AppPipeline] = [:]
     @ObservationIgnored private var retryAfter: [String: Date] = [:]
     @ObservationIgnored private var outputDevice = AudioDeviceID(kAudioObjectUnknown)
@@ -84,7 +91,8 @@ final class AppVolumeManager {
     }
 
     /// Called every second with Core Audio's process list.
-    func update(all: Set<AudioObjectID>, playing: Set<AudioObjectID>) {
+    func update(all: Set<AudioObjectID>, playing: Set<AudioObjectID>, inCall: Set<AudioObjectID>) {
+        calls = inCall
         identities = identities.filter { all.contains($0.key) }
         let unknown = all.filter { identities[$0] == nil }
         let running = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) },
@@ -109,11 +117,16 @@ final class AppVolumeManager {
 
         // Keep pipelines in step with the apps.
         var exclusionsChanged = false
-        for key in pipelines.keys where objectsByApp[key] == nil {
-            stopPipeline(key)               // app quit
+        var tappedByApp: [String: [AudioObjectID]] = [:]
+        for (key, objects) in objectsByApp {
+            let tapped = Self.tapped(objects, inCall: inCall, adjusted: isAdjusted(key))
+            if !tapped.isEmpty { tappedByApp[key] = tapped }
+        }
+        for key in pipelines.keys where tappedByApp[key] == nil {
+            stopPipeline(key)               // app quit, or it's on a call at normal volume
             exclusionsChanged = true
         }
-        for (key, objects) in objectsByApp {
+        for (key, objects) in tappedByApp {
             if let existing = pipelines[key] {
                 if existing.objects != objects {   // e.g. a browser opened a new helper process
                     do {
@@ -126,16 +139,24 @@ final class AppVolumeManager {
                     }
                     exclusionsChanged = true
                 }
-            } else if (percents[key] != nil || muted.contains(key)), (retryAfter[key] ?? .distantPast) < Date() {
+                let onCall = !inCall.isDisjoint(with: objects)
+                if let entry = pipelines[key], entry.inCall != onCall {
+                    entry.inCall = onCall
+                    setBands(on: entry.engine, inCall: onCall)
+                }
+            } else if isAdjusted(key), (retryAfter[key] ?? .distantPast) < Date() {
                 startPipeline(key, objects: objects)   // remembered volume
             }
         }
         if exclusionsChanged { onExclusionsChanged?() }
 
+        let settled = Self.settledApps(playing: playingApps, since: &playingSince,
+                                       now: ProcessInfo.processInfo.systemUptime)
+
         // A paused app can release its audio objects entirely. Never reuse stale IDs.
         var visible = Dictionary(uniqueKeysWithValues: apps.filter { runningIDs.contains($0.id) }
             .map { ($0.id, $0) })
-        for key in Set(visible.keys).union(playingApps).union(pipelines.keys) {
+        for key in Set(visible.keys).union(settled).union(pipelines.keys) {
             if let identity = info[key], let objects = objectsByApp[key] {
                 visible[key] = AudioApp(id: key, name: identity.name, icon: identity.icon,
                                         processObjects: objects, isPlaying: playingApps.contains(key))
@@ -148,6 +169,35 @@ final class AppVolumeManager {
         if newApps != apps { apps = newApps }
     }
 
+    private func isAdjusted(_ key: String) -> Bool {
+        percents[key] != nil || muted.contains(key)
+    }
+
+    /// The processes an app's own tap should cover. Processes on a call are left alone
+    /// unless the app is muted or has its own volume.
+    nonisolated static func tapped(_ objects: [AudioObjectID], inCall: Set<AudioObjectID>,
+                                   adjusted: Bool) -> [AudioObjectID] {
+        adjusted ? objects : objects.filter { !inCall.contains($0) }
+    }
+
+    /// Process IDs mean nothing after macOS restarts its audio service.
+    func forgetProcesses() {
+        identities.removeAll()
+        calls.removeAll()
+    }
+
+    /// How long an app must play without a break before it gets a slider, so notification
+    /// sounds and other short effects don't add their app to the list. This only affects
+    /// the list: the EQ applies from the first sample either way.
+    nonisolated static let settleTime: TimeInterval = 3
+
+    nonisolated static func settledApps(playing: Set<String>, since: inout [String: TimeInterval],
+                                        now: TimeInterval) -> Set<String> {
+        since = since.filter { playing.contains($0.key) }
+        for key in playing where since[key] == nil { since[key] = now }
+        return playing.filter { now - (since[$0] ?? now) >= settleTime }
+    }
+
     /// The next watcher refresh restores saved gains and mutes on this output.
     func setOutputDevice(_ device: AudioDeviceID) {
         outputDevice = device
@@ -157,7 +207,7 @@ final class AppVolumeManager {
     func applyEQ(bands: [EQBand], preampDB: Float) {
         self.bands = bands
         self.preampDB = preampDB
-        for entry in pipelines.values { setBands(on: entry.engine) }
+        for entry in pipelines.values { setBands(on: entry.engine, inCall: entry.inCall) }
     }
 
     func setMasterDB(_ db: Float) {
@@ -210,7 +260,7 @@ final class AppVolumeManager {
     private func updateGain(for appID: String) {
         if let entry = pipelines[appID] {
             eq_set_master_gain_db(entry.engine, gainDB(for: appID))
-        } else if (percents[appID] != nil || muted.contains(appID)), let app = apps.first(where: { $0.id == appID }) {
+        } else if isAdjusted(appID), let app = apps.first(where: { $0.id == appID }) {
             startPipeline(appID, objects: app.processObjects)
         }
     }
@@ -222,14 +272,18 @@ final class AppVolumeManager {
         guard outputDevice != kAudioObjectUnknown, !objects.isEmpty, let engine = eq_create(48000) else {
             return false
         }
-        setBands(on: engine)
+        let inCall = !calls.isDisjoint(with: objects)
+        setBands(on: engine, inCall: inCall)
         eq_set_master_gain_db(engine, gainDB(for: key))
 
         let pipeline = TapPipeline(name: "app-\(key)",
                                    tapDescription: CATapDescription(stereoMixdownOfProcesses: objects),
                                    outputDevice: outputDevice, engine: engine)
-        // Take the app out of the global tap first, so its audio is never doubled.
-        pipelines[key] = AppPipeline(pipeline: pipeline, engine: engine, objects: objects)
+        // Take the app out of the global tap first, so its audio is never doubled. The hold
+        // keeps it silent until its own tap is running.
+        let hold = MuteHold(CATapDescription(stereoMixdownOfProcesses: objects))
+        defer { hold?.release(after: 0.3) }
+        pipelines[key] = AppPipeline(pipeline: pipeline, engine: engine, objects: objects, inCall: inCall)
         onExclusionsChanged?()
         do {
             try pipeline.start()
@@ -251,7 +305,9 @@ final class AppVolumeManager {
         eq_destroy(entry.engine)
     }
 
-    private func setBands(on engine: OpaquePointer) {
+    private func setBands(on engine: OpaquePointer, inCall: Bool) {
+        let bands = inCall ? [] : self.bands
+        let preampDB = inCall ? 0 : self.preampDB
         bands.withUnsafeBufferPointer { buffer in
             _ = eq_set_bands(engine, buffer.baseAddress, Int32(min(buffer.count, Int(EQ_MAX_BANDS))), preampDB)
         }
@@ -266,8 +322,15 @@ final class AppVolumeManager {
               let app = owningApp(of: pid, running: running),
               let bundleID = app.bundleIdentifier,
               !ProcessWatcher.isSystemBundle(bundleID),
+              !isSystemComponent(app.bundleURL?.path ?? ""),
               bundleID != Bundle.main.bundleIdentifier else { return skip }
         return Identity(key: bundleID, name: app.localizedName ?? bundleID, icon: app.icon)
+    }
+
+    /// Parts of macOS that make sounds, such as the charging chime. Apps like Music and
+    /// Safari live in an Applications folder, so they still get sliders.
+    nonisolated static func isSystemComponent(_ path: String) -> Bool {
+        path.contains("/System/Library/")
     }
 
     /// The .app a process belongs to. Helper processes (Chrome, Electron, Safari's WebKit

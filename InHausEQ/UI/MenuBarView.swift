@@ -37,7 +37,7 @@ struct MenuBarView: View {
         return VStack(alignment: .leading, spacing: 8) {
             // Title, device, on/off
             HStack(spacing: 10) {
-                DropdownWaveform(analyzer: analyzer)
+                OutputBadge(kind: audio.isRunning ? audio.outputKind : .other, size: 36)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("InHaus EQ").font(.headline)
                     Text(statusText)
@@ -63,25 +63,7 @@ struct MenuBarView: View {
                               height: 44, showsLabels: false, analyzer: analyzer)
                 .opacity(model.bypass ? 0.4 : 1)
 
-            // Master volume
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Master Volume").fontWeight(.medium)
-                    Spacer()
-                    Button("\(Int(model.masterPercent.rounded()))%") { model.masterPercent = 100 }
-                        .buttonStyle(.plain)
-                        .monospacedDigit()
-                        .foregroundStyle(model.masterPercent > 100 ? Color.orange : Color.secondary)
-                        .help("Click to reset to 100%")
-                }
-                .font(.callout)
-                Slider(value: masterBinding, in: EQModel.masterRange)
-                if model.masterPercent > 100 {
-                    Text("Boosting past your Mac's max volume")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            MasterVolume(model: model)
 
             Divider()
 
@@ -117,14 +99,6 @@ struct MenuBarView: View {
     private var statusText: String {
         if audio.needsPermission { return "Needs permission" }
         return audio.isRunning ? audio.outputName + "  ·  " + SampleRateMenu.formatRate(audio.sampleRate) : "Not running"
-    }
-
-    /// Snaps to 100% when you drag close to it, so "normal" is easy to land on.
-    private var masterBinding: Binding<Float> {
-        Binding(
-            get: { model.masterPercent },
-            set: { newValue in model.masterPercent = abs(newValue - 100) < 4 ? 100 : newValue }
-        )
     }
 
     private func openEqualizer() {

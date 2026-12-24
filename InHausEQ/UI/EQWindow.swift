@@ -21,6 +21,8 @@ struct EQWindowView: View {
     @State private var importing = false
     @State private var confirmingReset = false
     @State private var importError: String?
+    /// Shown while the imported profile it belongs to is selected.
+    @State private var importNote: (profile: String, text: String)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -105,6 +107,7 @@ struct EQWindowView: View {
                     StudioSettings(analyzer: analyzer, expanded: true)
                 }
             }
+            MasterVolume(model: model)
             Divider()
             headphoneRow(actionWidth: actionWidth)
             Divider()
@@ -258,6 +261,12 @@ struct EQWindowView: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+            if let importNote, importNote.profile == model.headphone?.name {
+                Text(importNote.text)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(footnote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -287,13 +296,17 @@ struct EQWindowView: View {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let text = try String(contentsOf: url, encoding: .utf8)
-                let profile = try AutoEQParser.parse(text, name: Self.profileName(from: url))
+                let (profile, skipped) = try AutoEQParser.parseCounting(text, name: Self.profileName(from: url))
                 guard model.deviceUID == importUID else {
                     importError = "Output changed. Import again for the current output."
                     return
                 }
-                model.headphone = try catalog.saveImport(profile, for: importUID)
+                let saved = try catalog.saveImport(profile, for: importUID)
+                model.headphone = saved
                 importError = nil
+                importNote = skipped == 0 ? nil : (saved.name, skipped == 1
+                    ? "1 filter in this file isn't supported and was left out."
+                    : "\(skipped) filters in this file aren't supported and were left out.")
             } catch {
                 importError = "Couldn't import \(url.lastPathComponent): \(error.localizedDescription)"
             }
@@ -475,8 +488,10 @@ private struct BandReadout: View {
     }
 }
 
-private struct OutputBadge: View {
+/// The current output's icon, shared by the EQ window and the menu bar panel.
+struct OutputBadge: View {
     let kind: OutputKind
+    var size: CGFloat = 40
 
     private var icon: Image {
         switch kind {
@@ -494,9 +509,9 @@ private struct OutputBadge: View {
 
     var body: some View {
         icon.resizable().scaledToFit()
-            .frame(width: 28, height: 28)
+            .frame(width: size * 0.7, height: size * 0.7)
             .foregroundStyle(StudioStyle(scheme: .light).blue)
-            .frame(width: 40, height: 40)
+            .frame(width: size, height: size)
             .background(StudioStyle(scheme: .light).plot, in: RoundedRectangle(cornerRadius: 11))
             .accessibilityHidden(true)
     }

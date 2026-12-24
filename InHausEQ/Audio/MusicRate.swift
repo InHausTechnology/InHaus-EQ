@@ -1,6 +1,28 @@
 import Foundation
 import Carbon
 
+/// Tracks whether Music is open, so closing it can put the output back to a normal rate.
+struct MusicSession: Equatable {
+    /// The rate to return to when Music closes while matching is on.
+    static let defaultRate = 48000.0
+
+    private(set) var isOpen = false
+    /// True from the moment Music closes until the output has been put back.
+    private(set) var needsDefault = false
+
+    mutating func update(isOpen open: Bool, matching: Bool) {
+        if open {
+            needsDefault = false
+        } else if isOpen && matching {
+            needsDefault = true
+        }
+        isOpen = open
+    }
+
+    /// The rate has been put back, or something else now decides it.
+    mutating func settle() { needsDefault = false }
+}
+
 /// Read Music's scripting dictionary properties by PID so polling never launches Music.
 enum MusicRate {
     case idle, unavailable, denied, playing(Double)

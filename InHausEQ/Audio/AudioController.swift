@@ -58,6 +58,10 @@ final class AudioController {
     @ObservationIgnored private var deviceListener: AudioObjectPropertyListenerBlock?
     @ObservationIgnored private var switchTask: Task<Void, Never>?
     @ObservationIgnored private var forceSwitchPending = false
+    @ObservationIgnored private var hold: MuteHold?
+    @ObservationIgnored private var retries = 0
+    @ObservationIgnored private var rateChangedAt: TimeInterval?
+    @ObservationIgnored private var serviceListener: AudioObjectPropertyListenerBlock?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var permissionTask: Task<Void, Never>?
     private let log = Logger(subsystem: "com.inhausrepair.eq", category: "AudioController")
@@ -85,8 +89,8 @@ final class AudioController {
         appVolume.onExclusionsChanged = { [weak self] in
             self?.pushExclusions()
         }
-        watcher.onTick = { [weak self] all, playing in
-            self?.appVolume.update(all: all, playing: playing)
+        watcher.onTick = { [weak self] all, playing, inCall in
+            self?.appVolume.update(all: all, playing: playing, inCall: inCall)
             self?.checkMusicRate()
         }
         watcher.onChange = { [weak self] newlyPlaying, inCall in
@@ -94,6 +98,7 @@ final class AudioController {
         }
         watcher.start()   // first tick runs now, so call exclusions are known before the first build
         addDeviceListener()
+        addServiceListener()
         addSystemObservers()
         startIfPermitted()
     }
@@ -129,6 +134,7 @@ final class AudioController {
         log.notice("System audio recording permission is off")
         needsPermission = true
         switchTask?.cancel()
+        releaseHold()
         stopPipelines()
         lastError = nil
         watchPermission()
@@ -164,12 +170,38 @@ final class AudioController {
         musicQuery = nil
         watcher.stop()
         removeDeviceListener()
+        removeServiceListener()
         for observer in observers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
         stopPipelines()
+        releaseHold()
+    }
+
+    // MARK: - Silence between pipelines
+
+    /// Mutes everything the EQ covers until the next pipeline runs, so a switch never plays
+    /// a burst of the original audio at full volume. Calls and system sounds keep playing,
+    /// except calls you muted or turned down.
+    private func holdAudio() {
+        guard started, !needsPermission, !awaitingPermission else { return }
+        let adjusted = Set(appVolume.excludedObjects)
+        var keep = watcher.systemSounds.union(watcher.inCall.subtracting(adjusted))
+        if let own = ownProcess { keep.insert(own) }
+        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: Array(keep))
+        if #available(macOS 26.0, *) {
+            description.bundleIDs = Array(ProcessWatcher.systemBundles)
+        }
+        let next = MuteHold(description)
+        hold?.release()
+        hold = next
+    }
+
+    private func releaseHold(after delay: TimeInterval = 0) {
+        if delay > 0 { hold?.release(after: delay) } else { hold?.release() }
+        hold = nil
     }
 
     private func stopPipelines() {
@@ -197,6 +229,10 @@ final class AudioController {
         }
     }
     private(set) var musicStatus = "Waiting for Apple Music"
+    private(set) var music = MusicSession()
+    /// Matching is on and Music is open, so Music decides the rate. While Music is closed
+    /// the setting is kept, but you can pick a rate yourself.
+    var isMatchingMusic: Bool { matchMusic && music.isOpen }
     @ObservationIgnored private var musicQuery: Task<Void, Never>?
     @ObservationIgnored private var lastRequest: (device: AudioDeviceID, rate: Double, time: Date)?
 
@@ -210,23 +246,28 @@ final class AudioController {
     }
 
     private func checkMusicRate() {
+        let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
+            .first { !$0.isTerminated }
+        var session = music
+        session.update(isOpen: app != nil, matching: matchMusic)
+        if session != music { music = session }
+        guard let app else {
+            musicClosed()
+            return
+        }
         guard matchMusic, isRunning, musicQuery == nil else { return }
         guard !callBlocksMatching else {
             musicStatus = "Matching paused during calls"
             return
         }
-        guard let music = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").first else {
-            musicStatus = "Waiting for Apple Music"
-            return
-        }
-        let pid = music.processIdentifier
+        let pid = app.processIdentifier
         let device = outputDevice
         musicQuery = Task { [weak self] in
             let result = await Task.detached(priority: .utility) { MusicRate.read(pid: pid) }.value
             guard let self, !Task.isCancelled else { return }
             self.musicQuery = nil
             guard self.matchMusic, self.isRunning, device == self.outputDevice,
-                  !self.callBlocksMatching, !music.isTerminated else { return }
+                  !self.callBlocksMatching, !app.isTerminated else { return }
             switch result {
             case .idle: self.musicStatus = "Waiting for playback"
             case .denied: self.musicStatus = "Allow Music in Privacy & Security → Automation"
@@ -253,9 +294,24 @@ final class AudioController {
         }
     }
 
+    /// Puts the output back to 48 kHz once after Music closes, but never during a call.
+    private func musicClosed() {
+        if matchMusic {
+            musicQuery?.cancel()
+            musicQuery = nil
+            lastRequest = nil
+            let status = "Resumes when Apple Music opens"
+            if musicStatus != status { musicStatus = status }
+        }
+        guard music.needsDefault, isRunning, !callBlocksMatching else { return }
+        music.settle()
+        if availableSampleRates.contains(MusicSession.defaultRate) { setSampleRate(MusicSession.defaultRate) }
+    }
+
     /// Asks the output device to switch rates. The rate listener rebuilds the pipelines
     /// once the device has actually changed.
     func setSampleRate(_ rate: Double) {
+        if music.needsDefault { music.settle() }
         guard outputDevice != kAudioObjectUnknown, rate > 0, rate != sampleRate else { return }
         do {
             try CA.setNominalSampleRate(outputDevice, rate)
@@ -307,6 +363,7 @@ final class AudioController {
     /// Restore gain, EQ and mute settings before the new output plays its first buffer.
     private func rebuild(on device: AudioDeviceID?) {
         stopPipelines()
+        ownProcess = CA.processObject(forPID: getpid()) ?? ownProcess
         do {
             let target = try device ?? CA.defaultOutputDevice()
             let uid = try CA.deviceUID(target)
@@ -336,12 +393,32 @@ final class AudioController {
             lastError = nil
             isRunning = true
             watchSampleRate(of: target)
+            retries = 0
+            releaseHold(after: 0.3)
+            if let changed = rateChangedAt {
+                let ms = Int((ProcessInfo.processInfo.systemUptime - changed) * 1000)
+                log.notice("Audio restarted \(ms) ms after the sample rate changed")
+            }
+            rateChangedAt = nil
         } catch {
             appVolume.stopAll()
             isRunning = false
             lastError = "Couldn't start audio: \(error)"
             log.error("Rebuild failed: \(String(describing: error), privacy: .public)")
+            retryLater()
         }
+    }
+
+    /// A device that isn't ready yet often works a moment later. Tries again after
+    /// 1, 2, 4 and 8 seconds, then waits for the next output change.
+    private func retryLater() {
+        guard started, retries < 4 else {
+            releaseHold()
+            return
+        }
+        let delay = 1 << retries
+        retries += 1
+        scheduleSwitch(force: true, delay: .seconds(delay), isRetry: true)
     }
 
     private func pushExclusions() {
@@ -366,7 +443,13 @@ final class AudioController {
                                                  mScope: kAudioObjectPropertyScopeGlobal,
                                                  mElement: kAudioObjectPropertyElementMain)
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.scheduleSwitch(force: false, delay: .milliseconds(300)) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // A rate change on the same device can also report the default device.
+                // Don't let that push back the rebuild that's already on its way.
+                if self.forceSwitchPending, (try? CA.defaultOutputDevice()) == self.outputDevice { return }
+                self.scheduleSwitch(force: false, delay: .milliseconds(300))
+            }
         }
         let err = AudioObjectAddPropertyListenerBlock(CA.system, &address, DispatchQueue.main, block)
         if err == noErr {
@@ -385,8 +468,52 @@ final class AudioController {
         deviceListener = nil
     }
 
+    // MARK: - Audio service restarts
+
+    private static let serviceAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyServiceRestarted,
+                                                                   mScope: kAudioObjectPropertyScopeGlobal,
+                                                                   mElement: kAudioObjectPropertyElementMain)
+
+    private func addServiceListener() {
+        var address = Self.serviceAddress
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.serviceRestarted() }
+        }
+        if AudioObjectAddPropertyListenerBlock(CA.system, &address, DispatchQueue.main, block) == noErr {
+            serviceListener = block
+        }
+    }
+
+    private func removeServiceListener() {
+        guard let block = serviceListener else { return }
+        var address = Self.serviceAddress
+        AudioObjectRemovePropertyListenerBlock(CA.system, &address, DispatchQueue.main, block)
+        serviceListener = nil
+    }
+
+    /// Every audio object and listener from before the restart is gone. Set them all up again.
+    private func serviceRestarted() {
+        guard started else { return }
+        log.notice("The macOS audio service restarted")
+        stopPipelines()
+        watcher.stop()
+        removeDeviceListener()
+        removeServiceListener()
+        appVolume.forgetProcesses()
+        ownProcess = CA.processObject(forPID: getpid())
+        watcher.start()
+        addDeviceListener()
+        addServiceListener()
+        scheduleSwitch(force: true, delay: .milliseconds(500))
+    }
+
     /// Debounced: a burst of change notifications produces one switch.
-    private func scheduleSwitch(force: Bool, delay: Duration) {
+    private func scheduleSwitch(force: Bool, delay: Duration, isRetry: Bool = false) {
+        if !isRetry {
+            retries = 0
+            let current = try? CA.defaultOutputDevice()
+            if force || current != outputDevice || pipeline?.isRunning != true { holdAudio() }
+        }
         // A default-device notification can follow a rate change on the same device.
         forceSwitchPending = forceSwitchPending || force
         switchTask?.cancel()
@@ -403,11 +530,13 @@ final class AudioController {
         guard started, !needsPermission, !awaitingPermission else { return }
         guard let newDevice = try? CA.defaultOutputDevice() else {
             stopPipelines()
+            releaseHold()
             lastError = "No audio output available."
             return
         }
         if !force && newDevice == outputDevice && pipeline?.isRunning == true {
             refreshOutputIdentity()
+            releaseHold()
             return
         }
 
@@ -475,7 +604,8 @@ final class AudioController {
         guard let rate = try? CA.nominalSampleRate(outputDevice), rate != sampleRate else { return }
         sampleRate = rate
         // The EQ math depends on the rate, so rebuild everything at the new rate.
-        scheduleSwitch(force: true, delay: .milliseconds(100))
+        rateChangedAt = ProcessInfo.processInfo.systemUptime
+        scheduleSwitch(force: true, delay: .milliseconds(20))
     }
 
     // MARK: - Sleep and quit

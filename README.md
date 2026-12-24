@@ -15,10 +15,10 @@
 - **Headphone correction from AutoEQ.** Search thousands of headphones and IEMs and apply a correction profile in one click, or load your own `ParametricEQ.txt`.
 - **Every output keeps its own settings.** Speakers, headphones, AirPods and DACs each remember their EQ, and InHaus EQ switches automatically when you change outputs.
 - **Volume past 100%.** Boost up to 400%, with a stereo-linked sample peak limiter that engages above full scale and releases gradually. EQ off keeps master and per-app volume controls active.
-- **Auto Headroom.** Enable this below Preamp to reduce gain based on the combined EQ curve across all outputs. It preserves your slider settings. Transients and volume boosts above 100% can still trigger limiting.
-- **Per-app volume.** Turn any app that's playing down to 0% or up to 200%.
+- **Auto Headroom.** On by default. It reduces gain based on the combined EQ curve across all outputs, so boosts don't distort loud music. Turn it off below Preamp. It preserves your slider settings. Transients and volume boosts above 100% can still trigger limiting.
+- **Per-app volume.** Turn any app that's playing down to 0% or up to 200%. Apps show up after about three seconds of playback, so notifications and short sound effects stay out of the list.
 - **App mixer.** The equalizer window keeps paused sources until they quit. The menu bar shows active sources. Select the checkbox beside an app to gray out a source and silence it. Uncheck it to restore the saved volume. Mute clears when the source or InHaus EQ quits.
-- **Sample-rate control.** Set your output's sample rate (up to 192 kHz on devices that support it) from the menu bar. Enable **Match sample rate** below the rate picker to follow the playing track. Allow Automation access to Music when prompted. Matching is off by default. If Music reports no rate or the device cannot play it, the current rate stays in place. Switching can briefly interrupt playback. Turn matching off to choose a rate manually.
+- **Sample-rate control.** Set your output's sample rate (up to 192 kHz on devices that support it) from the menu bar. Enable **Match Apple Music** below the rate picker to follow the playing track. Allow Automation access to Music when prompted. Matching is off by default. If Music reports no rate or the device cannot play it, the current rate stays in place. Switching can briefly interrupt playback. Turn matching off to choose a rate manually. When you close Music, the output returns to 48 kHz if it supports it, the rate menu unlocks, and your matching setting is kept for next time.
 - **Fine adjustments.** Drag a band or hover over its slider and press the arrow keys for 0.1 dB steps. Click the number below a band to enter a value from −12 to +12 dB. Press Return to apply or Escape to cancel.
 - **Stays out of the way.** Menu bar only, no Dock icon, optional launch at login.
 
@@ -44,7 +44,8 @@ InHaus EQ uses Core Audio process taps (added in macOS 14.2) to pick up what you
 ## Known limitations
 
 - **AirPods automatic switching** between your Apple devices doesn't happen while the EQ is running. This is true of tap-based EQs in general.
-- **Calls are left alone.** Apps using the microphone (FaceTime, Zoom, Discord) skip the EQ so calls sound normal.
+- **Calls are left alone.** Apps using the microphone (FaceTime, Zoom, Discord) skip the EQ and the master volume so calls sound normal. If you muted a calling app or changed its volume, that still applies, along with the master volume.
+- **Stereo only.** Surround sound is mixed down to stereo while the EQ is running.
 - **Per-app volume** takes about a second to kick in when an app relaunches.
 - **Sample rates** are limited to what your output device supports. Bluetooth headphones are usually fixed at one rate.
 

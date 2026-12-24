@@ -14,39 +14,27 @@ struct ResponseCurveView: View {
     var sampleRate: Double = 48000
     var height: CGFloat = 160
     var showsLabels = true
-    /// Live spectrum. When set, the view redraws whenever the analyzer publishes new levels.
+    /// Live spectrum, drawn behind the curve when set.
     var analyzer: SpectrumAnalyzer? = nil
 
     var activeBand: Int?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var scheme
     private var style: StudioStyle { StudioStyle(scheme: scheme) }
 
-    private static let minHz = 20.0
-    private static let maxHz = 20000.0
+    fileprivate static let minHz = 20.0
+    fileprivate static let maxHz = 20000.0
     private static let rangeDB = 15.0
     private static let gridDB: [Double] = [-12, -6, 6, 12]
     private static let points = 256
 
-    // Spectrum scale (its own, independent of the EQ's ±15 dB). The analyzer's tilt
-    // around 1 kHz makes typical music look roughly level, like most analyzers.
-    private static let spectrumFloor: Float = -84
-    private static let spectrumTop: Float = -6
-
     var body: some View {
-        // Read the analyzer here (not inside the Canvas) so each new frame of levels
-        // re-renders this view.
-        let spectrum: (after: [Float], before: [Float])? =
-            (analyzer?.isLive ?? false) ? (analyzer?.after ?? [], analyzer?.before ?? []) : nil
-        let frame = analyzer?.frame ?? 0
-
-        Canvas { context, size in
-            _ = frame
-            if let spectrum {
-                drawSpectrum(after: spectrum.after, before: spectrum.before, in: &context, size: size)
+        // Two layers: the spectrum redraws for every frame of levels, the grid and curve
+        // only when the EQ changes. Nothing here may read the analyzer's levels.
+        ZStack {
+            if let analyzer { SpectrumLayer(analyzer: analyzer, showsLabels: showsLabels) }
+            Canvas { context, size in
+                drawCurve(in: &context, size: size)
             }
-            drawCurve(in: &context, size: size)
         }
         .frame(height: height)
         .onAppear { analyzer?.addViewer() }
@@ -59,64 +47,8 @@ struct ResponseCurveView: View {
 
     // MARK: - Geometry
 
-    private static func x(_ hz: Double, width: CGFloat) -> CGFloat {
+    fileprivate static func x(_ hz: Double, width: CGFloat) -> CGFloat {
         CGFloat(log10(hz / minHz) / log10(maxHz / minHz)) * width
-    }
-
-    // MARK: - Spectrum
-
-    private func drawSpectrum(after: [Float], before: [Float],
-                              in context: inout GraphicsContext, size: CGSize) {
-        let w = size.width
-        let h = size.height
-        let count = min(SpectrumAnalyzer.points, after.count, before.count)
-        guard count > 1 else { return }
-
-        func y(_ db: Float, index i: Int) -> CGFloat {
-            let t = (SpectrumAnalyzer.tilted(db, index: i) - Self.spectrumFloor)
-                / (Self.spectrumTop - Self.spectrumFloor)
-            return h - CGFloat(min(max(t, 0), 1)) * h
-        }
-        func line(_ levels: [Float]) -> Path {
-            var path = Path()
-            var previous = CGPoint.zero
-            for i in 0..<count {
-                let point = CGPoint(x: Self.x(SpectrumAnalyzer.frequency(atIndex: i), width: w),
-                                    y: y(levels[i], index: i))
-                if i == 0 { path.move(to: point) } else {
-                    path.addQuadCurve(to: CGPoint(x: (previous.x + point.x) / 2,
-                                                  y: (previous.y + point.y) / 2), control: previous)
-                }
-                previous = point
-            }
-            path.addLine(to: previous)
-            return path
-        }
-
-        let layout = SpectrumBarLayout(width: w, scale: displayScale, bins: count, compact: !showsLabels)
-        let time = reduceMotion ? 0 : ProcessInfo.processInfo.systemUptime
-        var bars = Array(repeating: Path(), count: 7)
-        for i in 0..<layout.count {
-            var peak: CGFloat = 0
-            for bin in layout.bins(for: i) {
-                peak = max(peak, h - y(after[bin], index: bin))
-            }
-            guard peak > 0 else { continue }
-            let bar = layout.bar(i, peak: peak, height: h, time: time)
-            bars[bar.shade].addRect(bar.rect)
-        }
-        for (shade, path) in bars.enumerated() {
-            context.fill(path, with: gradient(width: w, opacity: 0.25 + Double(shade) * 0.02))
-        }
-        if showsLabels {
-            context.stroke(line(before), with: .color(Color.secondary.opacity(0.35)),
-                           style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-        }
-    }
-
-    private func gradient(width: CGFloat, opacity: Double = 1) -> GraphicsContext.Shading {
-        .linearGradient(Gradient(colors: [style.blue.opacity(opacity), style.violet.opacity(opacity)]),
-                        startPoint: .zero, endPoint: CGPoint(x: width, y: 0))
     }
 
     // MARK: - EQ curve
@@ -168,8 +100,8 @@ struct ResponseCurveView: View {
         area.addLine(to: CGPoint(x: w, y: h))
         area.addLine(to: CGPoint(x: 0, y: h))
         area.closeSubpath()
-        context.fill(area, with: gradient(width: w, opacity: 0.08))
-        context.stroke(curve, with: gradient(width: w),
+        context.fill(area, with: style.trace(width: w, opacity: 0.08))
+        context.stroke(curve, with: style.trace(width: w),
                        style: StrokeStyle(lineWidth: showsLabels ? 2.7 : 1.8, lineCap: .round, lineJoin: .round))
         if let activeBand {
             let hz = Double(EQModel.frequencies[activeBand])
@@ -185,6 +117,92 @@ struct ResponseCurveView: View {
             let label = Text(String(format: "%.0f Hz   %+.1f dB", hz, db)).font(.callout.bold()).foregroundStyle(.white)
             context.draw(label, at: CGPoint(x: box.midX, y: box.midY))
         }
+    }
+}
+
+/// The live bars (after the EQ) and dashed line (before it).
+private struct SpectrumLayer: View {
+    let analyzer: SpectrumAnalyzer
+    let showsLabels: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var scheme
+    private var style: StudioStyle { StudioStyle(scheme: scheme) }
+
+    // Spectrum scale (its own, independent of the EQ's ±15 dB). The analyzer's tilt
+    // around 1 kHz makes typical music look roughly level, like most analyzers.
+    private static let spectrumFloor: Float = -84
+    private static let spectrumTop: Float = -6
+
+    var body: some View {
+        // Read the analyzer here (not inside the Canvas) so each new frame of levels
+        // re-renders this view.
+        let spectrum: (after: [Float], before: [Float])? =
+            analyzer.isLive ? (analyzer.after, analyzer.before) : nil
+        let frame = analyzer.frame
+
+        Canvas { context, size in
+            _ = frame
+            if let spectrum {
+                drawSpectrum(after: spectrum.after, before: spectrum.before, in: &context, size: size)
+            }
+        }
+    }
+
+    private func drawSpectrum(after: [Float], before: [Float],
+                              in context: inout GraphicsContext, size: CGSize) {
+        let w = size.width
+        let h = size.height
+        let count = min(SpectrumAnalyzer.points, after.count, before.count)
+        guard count > 1 else { return }
+
+        func y(_ db: Float, index i: Int) -> CGFloat {
+            let t = (SpectrumAnalyzer.tilted(db, index: i) - Self.spectrumFloor)
+                / (Self.spectrumTop - Self.spectrumFloor)
+            return h - CGFloat(min(max(t, 0), 1)) * h
+        }
+        func line(_ levels: [Float]) -> Path {
+            var path = Path()
+            var previous = CGPoint.zero
+            for i in 0..<count {
+                let point = CGPoint(x: ResponseCurveView.x(SpectrumAnalyzer.frequency(atIndex: i), width: w),
+                                    y: y(levels[i], index: i))
+                if i == 0 { path.move(to: point) } else {
+                    path.addQuadCurve(to: CGPoint(x: (previous.x + point.x) / 2,
+                                                  y: (previous.y + point.y) / 2), control: previous)
+                }
+                previous = point
+            }
+            path.addLine(to: previous)
+            return path
+        }
+
+        let layout = SpectrumBarLayout(width: w, scale: displayScale, bins: count, compact: !showsLabels)
+        let time = reduceMotion ? 0 : ProcessInfo.processInfo.systemUptime
+        var bars = Array(repeating: Path(), count: 7)
+        for i in 0..<layout.count {
+            var peak: CGFloat = 0
+            for bin in layout.bins(for: i) {
+                peak = max(peak, h - y(after[bin], index: bin))
+            }
+            guard peak > 0 else { continue }
+            let bar = layout.bar(i, peak: peak, height: h, time: time)
+            bars[bar.shade].addRect(bar.rect)
+        }
+        for (shade, path) in bars.enumerated() {
+            context.fill(path, with: style.trace(width: w, opacity: 0.25 + Double(shade) * 0.02))
+        }
+        if showsLabels {
+            context.stroke(line(before), with: .color(Color.secondary.opacity(0.35)),
+                           style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        }
+    }
+}
+
+private extension StudioStyle {
+    func trace(width: CGFloat, opacity: Double = 1) -> GraphicsContext.Shading {
+        .linearGradient(Gradient(colors: [blue.opacity(opacity), violet.opacity(opacity)]),
+                        startPoint: .zero, endPoint: CGPoint(x: width, y: 0))
     }
 }
 

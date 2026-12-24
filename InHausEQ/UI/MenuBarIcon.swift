@@ -39,32 +39,3 @@ struct MenuBarIconLabel: View {
         return image
     }
 }
-
-/// The dropdown's graph already keeps the shared spectrum active while visible.
-struct DropdownWaveform: View {
-    let analyzer: SpectrumAnalyzer
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private static let resting: [Float] = [0.16, 0.48, 0.98, 0.66, 0.32, 0.47, 0.14]
-
-    var body: some View {
-        let live = analyzer.iconLevels
-        let playing = !reduceMotion && analyzer.isLive && live.contains { $0 > 0.01 }
-        let levels = playing ? live : Self.resting
-        HStack(spacing: 2) {
-            ForEach(levels.indices, id: \.self) { index in
-                Capsule()
-                    .fill(.white)
-                    .frame(width: 2, height: 3 + 18 * CGFloat(levels[index]))
-            }
-        }
-        .frame(width: 36, height: 36)
-        .background(
-            LinearGradient(colors: [Color(red: 0.03, green: 0.48, blue: 1),
-                                    Color(red: 0.46, green: 0.25, blue: 0.96)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 10)
-        )
-        .shadow(color: .blue.opacity(0.2), radius: 4, y: 2)
-        .accessibilityHidden(true)
-    }
-}

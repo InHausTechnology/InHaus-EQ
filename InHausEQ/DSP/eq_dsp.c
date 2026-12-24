@@ -32,6 +32,7 @@ typedef struct {
 
 typedef struct {
     Biquad bq[EQ_MAX_BANDS];
+    EQBand band[EQ_MAX_BANDS];   /* what bq was built from; gain 0 when inactive */
     int    active[EQ_MAX_BANDS]; /* 0 = pass straight through */
     int    count;
     double preampLin;
@@ -155,9 +156,12 @@ static void build_slot(const EQEngine *e, CoeffSlot *s) {
         if (i < e->bandCount && sanitize_band(&e->bands[i], e->fs, &clean)) {
             s->bq[i] = make_biquad(&clean, e->fs);
             s->active[i] = 1;
+            s->band[i] = clean;
         } else {
             s->bq[i] = kPassthrough;
             s->active[i] = 0;
+            s->band[i] = i < e->bandCount ? e->bands[i] : (EQBand){0};
+            s->band[i].gainDB = 0;
         }
     }
 }
@@ -248,7 +252,7 @@ void eq_set_sample_rate(EQEngine *e, double sampleRate) {
 
 void eq_set_master_gain_db(EQEngine *e, float db) {
     if (!e || isnan(db)) return;
-    const double lin = db == -INFINITY ? 0.0 : pow(10.0, clampd(db, -60.0, 12.0) / 20.0);
+    const double lin = db == -INFINITY ? 0.0 : pow(10.0, clampd(db, -120.0, 18.1) / 20.0);
     atomic_store(&e->masterTarget, (float)lin);
 }
 
@@ -313,18 +317,26 @@ float eq_auto_preamp_db(const EQBand *bands, int count, float requested, double 
 /* Audio thread                                                        */
 /* ------------------------------------------------------------------ */
 
+/* True for a small gain move on the same filter, like one step of a slider drag. */
+static int small_change(const EQBand *a, const EQBand *b) {
+    return a->type == b->type && a->freqHz == b->freqHz && a->q == b->q &&
+           fabsf(a->gainDB - b->gainDB) <= 3.0f;
+}
+
 static void receive_edit(EQEngine *e) {
     if (e->fadeLeft || !(atomic_load(&e->mailbox) & EQ_PENDING)) return;
     e->readerSlot = atomic_exchange(&e->mailbox, e->readerSlot) & ~EQ_PENDING;
     FilterBank *old = &e->bank[e->current];
     FilterBank *next = &e->bank[1 - e->current];
     next->coeff = e->slot[e->readerSlot];
-    // Unchanged upstream filters see identical inputs. Preserve their history.
-    // Other filters start clean and warm up during the crossfade.
-    int same = 1;
+    // Keep filter history through small gain moves, so low bands stay settled while a
+    // slider is dragged. After a larger change (a new profile, a reset) the old history
+    // would ring loudly: start that filter and those after it clean, and let them warm
+    // up during the crossfade.
+    int keep = 1;
     for (int i = 0; i < EQ_MAX_BANDS; ++i) {
-        if (memcmp(&old->coeff.bq[i], &next->coeff.bq[i], sizeof(Biquad))) same = 0;
-        if (same) memcpy(next->z[i], old->z[i], sizeof(next->z[i]));
+        if (!small_change(&old->coeff.band[i], &next->coeff.band[i])) keep = 0;
+        if (keep && old->coeff.active[i]) memcpy(next->z[i], old->z[i], sizeof(next->z[i]));
         else memset(next->z[i], 0, sizeof(next->z[i]));
     }
     e->current = 1 - e->current;
@@ -346,6 +358,12 @@ static inline double filtered(FilterBank *bank, int ch, double x) {
     return x * bank->coeff.preampLin;
 }
 
+// Decaying filters otherwise reach denormal numbers in silence, which are very slow on Intel.
+static void flush_tiny_state(FilterBank *bank) {
+    double *z = &bank->z[0][0][0];
+    for (int i = 0; i < EQ_MAX_BANDS * 4; ++i) if (fabs(z[i]) < 1e-30) z[i] = 0;
+}
+
 void eq_process(EQEngine *e,
                 const float *inL, const float *inR, int inStride,
                 float *outL, float *outR, int outStride, int frames) {
@@ -364,6 +382,7 @@ void eq_process(EQEngine *e,
     const double target = (double)atomic_load(&e->masterTarget);
     // Fade to digital silence in about 25 ms while retaining normal volume smoothing.
     const double coef = atomic_load(&e->smoothCoef) * (target == 0 ? 20.0 : 1.0);
+    const int mono = outL == outR;
     double g = e->masterCurrent;
     int bad = 0;
 
@@ -401,6 +420,7 @@ void eq_process(EQEngine *e,
         }
         yl *= e->limitGain;
         yr *= e->limitGain;
+        if (mono) yl = yr = 0.5 * (yl + yr);
         const int finite = isfinite(yl) && isfinite(yr);
         if (!finite) bad = 1;
         outL[i * outStride] = (float)yl;
@@ -412,6 +432,9 @@ void eq_process(EQEngine *e,
         atomic_store_explicit(&e->scope[1][slot], finite ? (float)(0.5 * (yl + yr)) : 0.0f, memory_order_relaxed);
     }
     atomic_store_explicit(&e->scopePos, scopeStart + (unsigned)frames, memory_order_release);
+
+    flush_tiny_state(current);
+    flush_tiny_state(previous);
 
     if (bad) {
         /* Something non-finite got in: silence this buffer and start clean. */
