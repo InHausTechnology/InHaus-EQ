@@ -13,7 +13,7 @@ done
 
 swiftc InHausEQ/UI/EQWindowLayout.swift Tests/WindowLayoutChecks.swift -o "$work/layout"
 "$work/layout"
-for suite in ImportChecks RoutingChecks; do
+for suite in ImportChecks RoutingChecks UpdateChecks; do
     swiftc "$@" -import-objc-header InHausEQ/InHausEQ-Bridging-Header.h \
         InHausEQ/{Audio,Model,UI}/*.swift "$work/dsp.o" "Tests/$suite.swift" -o "$work/$suite"
     "$work/$suite"

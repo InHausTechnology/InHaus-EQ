@@ -35,6 +35,7 @@ struct EQWindowView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         header
                         if audio.needsPermission { PermissionBanner() }
+                        if let version = UpdateChecker.shared.availableVersion { UpdateBanner(version: version) }
                         if let error = audio.lastError { Text(error).foregroundStyle(.red) }
                     }
                     plotAndFaders(compact: layout.compact)

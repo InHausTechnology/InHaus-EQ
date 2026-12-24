@@ -20,6 +20,7 @@
 - **App mixer.** The equalizer window keeps paused sources until they quit. The menu bar shows active sources. Select the checkbox beside an app to gray out a source and silence it. Uncheck it to restore the saved volume. Mute clears when the source or InHaus EQ quits.
 - **Sample-rate control.** Set your output's sample rate (up to 192 kHz on devices that support it) from the menu bar. Enable **Match Apple Music** below the rate picker to follow the playing track. Allow Automation access to Music when prompted. Matching is off by default. If Music reports no rate or the device cannot play it, the current rate stays in place. Switching can briefly interrupt playback. Turn matching off to choose a rate manually. When you close Music, the output returns to 48 kHz if it supports it, the rate menu unlocks, and your matching setting is kept for next time.
 - **Fine adjustments.** Drag a band or hover over its slider and press the arrow keys for 0.1 dB steps. Click the number below a band to enter a value from −12 to +12 dB. Press Return to apply or Escape to cancel.
+- **Update notices.** InHaus EQ asks GitHub for the latest release when it opens, then at most once a day, and shows a **Download** button when there's a newer version. You can also choose **Check for Updates…** in the settings menu. It doesn't download or install anything by itself.
 - **Stays out of the way.** Menu bar only, no Dock icon, optional launch at login.
 
 ## Requirements
@@ -57,7 +58,7 @@ Requires Xcode 26 or later.
 2. Under **Signing & Capabilities**, choose your team (a free Personal Team works).
 3. Press **⌘R**.
 
-Run `bash Tests/run.sh` to check the DSP, spectrum, routing, imports and window layouts.
+Run `bash Tests/run.sh` to check the DSP, spectrum, routing, imports, window layouts and update checks.
 If a restricted build log reports `sandbox_apply: Operation not permitted` followed by a
 `swift-plugin-server` error for `Observable()`, build directly in Xcode with **⌘B**.
 

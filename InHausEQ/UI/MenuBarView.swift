@@ -29,7 +29,10 @@ struct MenuBarView: View {
         .frame(width: 304, height: min(panelHeight, limit))
         .background(StudioStyle(scheme: scheme).sheet)
         .tint(StudioStyle(scheme: scheme).blue)
-        .onAppear { audio.checkPermission() }
+        .onAppear {
+            audio.checkPermission()
+            Task { await UpdateChecker.shared.checkIfDue() }
+        }
     }
 
     private var panel: some View {
@@ -55,6 +58,9 @@ struct MenuBarView: View {
 
             if audio.needsPermission {
                 PermissionBanner()
+            }
+            if let version = UpdateChecker.shared.availableVersion {
+                UpdateBanner(version: version)
             }
 
             ResponseCurveView(bands: model.bypass ? [] : chain.bands,
@@ -111,6 +117,7 @@ struct StudioSettings: View {
     @Bindable var analyzer: SpectrumAnalyzer
     var expanded = false
     @State private var loginError: String?
+    @State private var updateOutcome: UpdateChecker.Outcome?
 
     var body: some View {
         Menu {
@@ -122,6 +129,9 @@ struct StudioSettings: View {
             ))
             Toggle("Live Menu Bar Icon", isOn: $analyzer.iconEnabled)
             Divider()
+            Button("Check for Updates…") {
+                Task { updateOutcome = await UpdateChecker.shared.check() }
+            }
             Button("About InHaus EQ") { AboutPanel.show() }
         } label: {
             if expanded {
@@ -142,7 +152,33 @@ struct StudioSettings: View {
         .alert("Launch at Login", isPresented: Binding(
             get: { loginError != nil }, set: { if !$0 { loginError = nil } }
         )) { Button("OK") {} } message: { Text(loginError ?? "") }
+        .alert(updateTitle, isPresented: Binding(
+            get: { updateOutcome != nil }, set: { if !$0 { updateOutcome = nil } }
+        ), presenting: updateOutcome) { outcome in
+            if case .available = outcome {
+                Button("Download") { UpdateChecker.shared.openDownloadPage() }
+                Button("Later", role: .cancel) {}
+            } else {
+                Button("OK") {}
+            }
+        } message: { outcome in
+            switch outcome {
+            case .upToDate:
+                Text("InHaus EQ \(UpdateChecker.currentVersion) is the newest version.")
+            case .available(let version):
+                Text("InHaus EQ \(version) is out. You have \(UpdateChecker.currentVersion).")
+            case .failed:
+                Text("Check your internet connection and try again.")
+            }
+        }
+    }
 
+    private var updateTitle: String {
+        switch updateOutcome {
+        case .available: "Update available"
+        case .failed: "Couldn't check for updates"
+        case .upToDate, nil: "You're up to date"
+        }
     }
 }
 

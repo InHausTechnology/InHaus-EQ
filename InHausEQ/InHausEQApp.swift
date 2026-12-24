@@ -33,6 +33,7 @@ struct InHausEQApp: App {
             } else {
                 audio.start()
             }
+            await UpdateChecker.shared.checkIfDue()
         }
     }
 
